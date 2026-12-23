@@ -56,14 +56,15 @@ SOCIAL_V1 = (
     " Use author_notes as the author's opinion and build the post around it. If there is no author opinion,"
     " stay factual instead of inventing one. Never write as if the author tested or built something unless author_notes say so."
     " Attribute vendor claims to the vendor in a few words. Work the limit into a sentence instead of a label such as \"Limit:\" or \"Why it matters:\". End when the point is made, without asking for likes, follows or comments."
-    " LinkedIn: 90 to 220 words, short paragraphs separated by blank lines, at most three specific hashtags on the last line, or none."
-    " X post: one post of at most 260 characters that works without a thread."
+    " LinkedIn: 90 to 220 words, short paragraphs separated by blank lines, then three to five hashtags on the last line:"
+    " one or two broad ones such as #AI or #MachineLearning, then specific ones for the subject."
+    " X post: one post of at most 260 characters that works without a thread. No hashtags on X: write the full product name, which people search for."
     " X thread: three to six posts, each at most 260 characters and each making one complete point. Every post is its own list item."
     " Do not number the posts. Put source markers such as [@source_id] after factual sentences;"
     " they are removed before publishing and do not count towards length. Do not write URLs."
     " Also help the author post it. image_idea: one sentence naming the exact table, chart, screenshot or small diagram that would show the main point,"
     " and where to get it. first_comment: one or two sentences with a useful detail that did not fit, to go above the source link."
-    " topics: up to five Medium topics separated by commas. These three need no source markers."
+    " topics: five Medium topics separated by commas, two broad ones such as Artificial Intelligence and three specific ones. These three need no source markers."
 )
 
 VOICE_FIELDS = ("about", "opinions", "avoid", "samples")

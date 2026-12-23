@@ -46,7 +46,9 @@ def test_guide_uses_the_drafts_own_picture_comment_and_source():
 def test_fresh_news_is_posted_today_and_older_topics_wait():
     fresh = finished_posts(article(), BRIEF, None)["platforms"]["x"]["timing"]
     old = finished_posts(article(published=NOW - timedelta(days=9)), BRIEF, None)["platforms"]["x"]["timing"]
-    assert fresh["fresh"] and "today" in fresh["advice"] and not old["fresh"]
+    assert fresh["fresh"] and "as soon as" in fresh["advice"] and not old["fresh"]
+    linkedin = finished_posts(article(), BRIEF, None)["platforms"]["linkedin"]["timing"]
+    assert [slot["day"] for slot in linkedin["slots"]] == [1, 2, 3, 4, 5]
 
 
 def test_recording_one_platform_keeps_both_x_choices_but_author_edits_win():

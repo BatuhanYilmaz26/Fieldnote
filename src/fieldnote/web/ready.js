@@ -96,7 +96,7 @@ export function createReadyController({ api, showError, announce, safeExternalUr
     if (place.timing) {
       const when = element("section", "ready-when");
       when.append(element("h3", "", "When to post"), element("p", "", place.timing.advice));
-      when.append(element("p", "", `Next good slot on this computer's clock: ${nextSlot(place.timing.slots)}.`));
+      when.append(element("p", "", `${place.timing.label}: ${nextSlot(place.timing.slots)}.`));
       const why = element("p", "ready-why", `${place.timing.text} `);
       why.append(link(place.timing.why.url, place.timing.why.title)); when.append(why);
       box.append(when);

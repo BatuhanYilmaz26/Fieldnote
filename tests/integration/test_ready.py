@@ -6,7 +6,7 @@ from uuid import uuid4
 
 import pytest
 
-from fieldnote.local import write_posts
+from fieldnote.local import next_steps, write_posts
 from fieldnote.radar.store import RadarStore
 from fieldnote.storage.pool import database_pool
 from fieldnote.worker.runner import serve_worker
@@ -58,6 +58,29 @@ async def test_posts_command_writes_from_the_radar_and_needs_a_running_worker(ap
         await worker
     assert len(runs) == 2 and all(run["state"] in {"succeeded", "needs_review"} for run in runs)
     assert len({run["request"]["reference_urls"][0] for run in runs}) == 2
+
+
+async def test_an_agent_is_shown_waiting_steps_and_told_when_it_is_done(api_client, acceptance_database, tmp_path, capsys):
+    _, app = api_client
+    settings = app.state.settings.model_copy(update={"writer_handoff_folder": str(tmp_path)})
+    with pytest.raises(RuntimeError, match="fieldnote start"):
+        await next_steps(settings)
+    stop = asyncio.Event()
+    worker = asyncio.create_task(serve_worker(settings, stop=stop))
+    try:
+        async with database_pool(acceptance_database) as pool, asyncio.timeout(60):
+            while not await pool_has_worker(pool):
+                await asyncio.sleep(0.1)
+        step = tmp_path / "1-plan.request.md"
+        step.write_text("Write.", encoding="utf-8")
+        assert await next_steps(settings) == [step] and str(step) in capsys.readouterr().out
+        (tmp_path / "1-plan.answer.json").write_text("{}", encoding="utf-8")
+        assert await next_steps(settings) == [] and "No steps left" in capsys.readouterr().out
+        (tmp_path / "1-plan.problem.txt").write_text("title: missing", encoding="utf-8")
+        assert await next_steps(settings) == [step]
+    finally:
+        stop.set()
+        await worker
 
 
 async def pool_has_worker(pool):

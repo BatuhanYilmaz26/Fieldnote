@@ -54,6 +54,8 @@ is collected only while it runs. In a second window:
 | `--take "…"` | Your own opinion, which the posts are built around. This makes the biggest difference |
 | `--no-wait` | Return at once and let the drafts finish in the background |
 
+`.\fieldnote steps` shows a coding agent which writing steps wait for it.
+
 Use `.\fieldnote start --writer claude` to change the writer for one session, for
 example when one plan has reached its limit.
 

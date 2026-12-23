@@ -18,11 +18,15 @@ X_TIMES = {"title": "Buffer: best time on X, 8.7 million posts", "url": "https:/
 LINKEDIN_TIMES = {"title": "Buffer: best time on LinkedIn, 4.8 million posts", "url": "https://buffer.com/resources/best-time-to-post-on-linkedin/"}
 LINKEDIN_FEED = {"title": "LinkedIn engineering: how the feed ranks", "url": "https://www.linkedin.com/blog/engineering/feed/engineering-the-next-generation-of-linkedins-feed"}
 LINKEDIN_FORMATS = {"title": "Buffer: LinkedIn formats and replies", "url": "https://buffer.com/resources/linkedin-algorithm/"}
+LINKEDIN_PACE = {"title": "Buffer: posting frequency on LinkedIn, 2 million posts", "url": "https://buffer.com/resources/how-often-to-post-on-linkedin/"}
+LINKEDIN_TAGS = {"title": "Ordinal: hashtags in 270,000 LinkedIn posts", "url": "https://www.tryordinal.com/blog/linkedin-hashtags"}
+X_TAGS = {"title": "PlayerSells: hashtags in 1.4 million X posts", "url": "https://playersells.com/insights/hashtags"}
 MEDIUM_AI = {"title": "Medium's AI writing policy", "url": "https://help.medium.com/hc/en-us/articles/22576852947223-Artificial-Intelligence-AI-content-policy"}
 MEDIUM_TOPICS = {"title": "Medium: topics", "url": "https://help.medium.com/hc/en-us/articles/214741038-Tags"}
 
 # Weekday as in JavaScript (0 is Sunday) and the hour in the readers' own time.
 X_SLOTS = [{"day": 2, "hour": 9}, {"day": 3, "hour": 9}, {"day": 3, "hour": 10}]
+WEEKDAY_SLOTS = [{"day": day, "hour": 16} for day in range(1, 6)]
 LINKEDIN_SLOTS = [{"day": 3, "hour": 16}, {"day": 5, "hour": 15}, {"day": 5, "hour": 16}]
 
 
@@ -50,11 +54,14 @@ def _timing(platform: str, newest: datetime | None, now: datetime) -> dict[str, 
         else (LINKEDIN_SLOTS, LINKEDIN_TIMES, "Weekdays from 15:00 to 20:00 did best, with Wednesday at 16:00 on top; mornings did worse.")
     )
     fresh = newest is not None and now - newest < timedelta(hours=48)
-    advice = (
-        "This is fresh news. Post it today at a reasonable hour instead of waiting for the best slot." if fresh
-        else "This is not breaking news, so you can wait for a good slot."
-    )
-    return {"fresh": fresh, "advice": advice, "slots": slots, "text": f"{words} Use your readers' time zone.", "why": source}
+    label = "Next good slot on this computer's clock"
+    if not fresh:
+        advice = "This is not breaking news, so you can wait for a good slot."
+    elif platform == "x":
+        advice, label = "This is fresh news. Post it as soon as you have checked it, also in the evening: on X, being early matters more than the hour. This is judgement.", "If you miss today, the next good slot"
+    else:
+        advice, slots = "This is fresh news, and LinkedIn keeps showing posts for days. Use the next weekday slot instead of posting at night.", WEEKDAY_SLOTS
+    return {"fresh": fresh, "advice": advice, "label": label, "slots": slots, "text": f"{words} Use your readers' time zone.", "why": source}
 
 
 def _source_line(references: list[dict[str, Any]]) -> str:
@@ -75,6 +82,8 @@ def _x(variant: str, posts: list[str], notes: dict[str, str], references: list[d
     steps += [
         _step("Reply to yourself with the source", "Keep the link out of the post itself. Link posts from accounts without Premium had a median engagement of zero in this data.",
               copy=reply, why=X_LINKS),
+        _step("Leave hashtags out", "Posts without hashtags did 7.5% better than the same accounts' other posts, and posts with one or more did 4 to 5% worse. "
+              "The accounts measured mostly had over 1,000 followers. The product name in the text is what people search for.", why=X_TAGS),
         _step("Answer replies while you are online", "In X's published code a predicted reply counts about seven times as much as a like, a follow about six times. "
               "Reports and \"not interested\" count heavily against a post, so skip bait.", why=X_CODE),
         _step("Reply to others on the same story", "Find two or three people discussing this news and add one useful detail from your post. "
@@ -94,13 +103,14 @@ def _linkedin(text: str, notes: dict[str, str], references: list[dict[str, Any]]
               why=LINKEDIN_FORMATS),
         _step("Post it, then add the source as the first comment", "Studies disagree on whether a link in the post costs reach. A comment avoids the question and still credits the source.", copy=comment),
         _step("Answer every real comment", "Posts whose authors replied got about 30% more engagement. LinkedIn also says it looks at how long people read.", why=LINKEDIN_FORMATS),
-        _step("Leave the tags alone", f"This post has {tags or 'no'} hashtag{'' if tags == 1 else 's'}. Three or fewer is the usual advice, and tagging people who are not in the story looks like spam."),
-        _step("Keep a steady pace", "Two to five posts a week is the range Buffer suggests. A second post on the same day competes with this one.", why=LINKEDIN_FORMATS),
+        _step("Check the hashtags", f"This post has {tags or 'no'} hashtag{'' if tags == 1 else 's'}. Use three to five: one or two broad ones, then specific ones. "
+              "They tell LinkedIn what the post is about. Posts with three to five had a higher engagement rate but fewer views, and that data does not account for audience size.", why=LINKEDIN_TAGS),
+        _step("Keep a steady pace", "Aim for one post each weekday and at least two a week. The same accounts got more views per post in weeks when they posted more often.", why=LINKEDIN_PACE),
     ]
 
 
 def _medium(title: str, notes: dict[str, str], canonical: str | None) -> list[dict[str, Any]]:
-    topics = notes["topics"] or "Artificial Intelligence, Machine Learning, Software Engineering"
+    topics = notes["topics"] or "Artificial Intelligence, Machine Learning, Software Engineering, Programming, Technology"
     steps = [
         _step("Rewrite the opening and one section in your own words", "Medium does not give its widest distribution, Boost, to AI-generated stories. "
               "Your own experience and judgement are what make a story eligible, and what readers follow you for.", why=MEDIUM_AI),
@@ -109,7 +119,7 @@ def _medium(title: str, notes: dict[str, str], canonical: str | None) -> list[di
         _step("Keep the AI note near the top", "Medium asks for it within the first two paragraphs. Without it the story reaches only your own followers. "
               "AI-generated stories cannot go behind the paywall.", why=MEDIUM_AI),
         _step("Add a cover picture", (notes["image"] or "A chart or diagram that shows the main finding.") + " Give it a caption and alt text."),
-        _step("Add up to five topics", "Topics decide which readers can find the story.", copy=topics, why=MEDIUM_TOPICS),
+        _step("Add up to five topics", "Topics decide which readers can find the story. Use two broad ones for reach and three specific ones for the right readers.", copy=topics, why=MEDIUM_TOPICS),
         _step("Offer it to a publication", "In the publish window you can add the story to a publication that covers AI engineering. "
               "It brings readers a new account does not have. This is judgement, not measured."),
         _step("Share it on LinkedIn and X", "Use the posts from this draft and put the Medium link in the first comment or reply. "

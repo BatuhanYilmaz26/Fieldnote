@@ -17,7 +17,7 @@ def codes(text, **options):
     ("The benchmark uses 40 tasks. Thoughts?", "engagement_bait"),
     ("It's not a faster model. It's a cheaper habit.", "contrast_formula"),
     ("🚀 Faster\n\n💡 Smarter\n\n✅ Cheaper", "emoji_formatting"),
-    ("Notes on caching. #AI #LLM #MachineLearning #Tech", "hashtag_pile"),
+    ("Notes on caching. #AI #LLM #MachineLearning #Tech #Data #Code", "hashtag_pile"),
 ])
 def test_common_template_habits_are_found(text, code):
     assert code in codes(text)

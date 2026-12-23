@@ -1,0 +1,12 @@
+[
+  {
+    "package": "orjson",
+    "version": "3.13.0",
+    "advisories": [
+      "GHSA-8w9h-qcf8-jg86", "GHSA-gxwc-9pfr-x84p", "GHSA-x24x-6cph-g679", "GHSA-xx49-6mph-j9xm",
+      "PYSEC-2026-4403", "PYSEC-2026-4404", "PYSEC-2026-4405", "PYSEC-2026-4406"
+    ],
+    "expires": "2027-01-31",
+    "reason": "Required by LangGraph. On 2026-12-23 the newest release was affected and none was fixed. Fieldnote does not call it: only LangGraph's store, remote client and tracing do, and Fieldnote uses none of them."
+  }
+]

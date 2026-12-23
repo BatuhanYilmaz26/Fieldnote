@@ -169,6 +169,33 @@ def brief_for(story: dict[str, Any], *, article: bool, angle: str = "", take: st
     ).persistence_payload()
 
 
+async def next_steps(settings: Settings, *, patience: float = 60.0, poll: float = 1.0) -> list[Path]:
+    """Tell a coding agent which writing steps wait for it, or that it is done."""
+    if settings.database_url is None:
+        raise RuntimeError("Set DATABASE_URL first.")
+    folder, dsn = Path(settings.writer_handoff_folder).resolve(), settings.database_url.get_secret_value()
+    async with database_pool(dsn, min_size=1, max_size=2) as pool:
+        repository = Repository(pool, dsn)
+        if not any(worker["alive"] for worker in await repository.workers(stale_seconds=settings.worker_stale_seconds)):
+            raise RuntimeError("Fieldnote is not running. Run: .\\fieldnote start --writer agent")
+        end = asyncio.get_running_loop().time() + patience
+        while True:
+            waiting = [path for path in sorted(folder.glob("*.request.md"))
+                       if not path.with_name(path.name.replace(".request.md", ".answer.json")).exists()
+                       or path.with_name(path.name.replace(".request.md", ".problem.txt")).exists()]
+            if waiting:
+                print("Answer these steps, then run this command again:", *waiting, sep="\n", flush=True)
+                return waiting
+            active = [run for run in await repository.list_runs(settings.local_owner_id) if run["state"] not in FINISHED]
+            if not active:
+                print(f"No steps left. The posts are at http://{settings.bind_host}:{settings.port}/#ready", flush=True)
+                return []
+            if asyncio.get_running_loop().time() >= end:
+                print(f"{len(active)} drafts are being researched or checked. Run this command again.", flush=True)
+                return []
+            await asyncio.sleep(poll)
+
+
 async def write_posts(
     settings: Settings, *, count: int = 3, article: bool = False, urls: list[str] | tuple[str, ...] = (), topic: str | None = None,
     angle: str = "", take: str = "", wait: bool = True, poll: float = 3.0,
@@ -199,13 +226,20 @@ async def write_posts(
         runs: list[dict[str, Any]] = []
         for story in stories:
             while True:
+                run: dict[str, Any] | None = None
                 try:
                     run = await repository.create_run(owner, brief_for(story, article=article, angle=angle, take=take), f"posts-{uuid4()}")
                     break
                 except StorageError as exc:
-                    if exc.code != "queue_full" or not wait:
+                    if exc.code != "queue_full":
                         raise
+                    if not wait:
+                        run = None
+                        break
                 await asyncio.sleep(poll)
+            if run is None:
+                print(f"{len(stories) - len(runs)} not started: {len(runs) or 'other'} drafts are in progress. Run this again when they are finished.", flush=True)
+                break
             print(f"Writing: {story['title']}", flush=True)
             runs.append(run)
         waiting = {run["id"] for run in runs} if wait else set()

@@ -105,8 +105,8 @@ def find_slop(markdown: str, *, language: str = "en", banned: tuple[str, ...] | 
     if len(emoji_lines) >= 2 or len(_EMOJI.findall(body)) > 3:
         add("emoji_formatting", "Drop the decorative emoji and emoji bullets.", emoji_lines)
     tags = _HASHTAG.findall(body)
-    if len(tags) > 3:
-        add("hashtag_pile", "Keep at most three specific hashtags.", tags)
+    if len(tags) > 5:
+        add("hashtag_pile", "Keep at most five hashtags.", tags)
     triads = re.findall(r"(?:^|(?<=[.!?]) )((?:No|Zero|Just|Pure|More|Less|Faster|Better|Cheaper|Smarter) [\w -]{2,24}[.!] ){2,}", body)
     if triads:
         add("staccato_triad", "The clipped \"No X. No Y. Just Z.\" run reads as a template. Write one real sentence.", triads)

@@ -37,12 +37,15 @@ with a saved ChatGPT sign-in. Anthropic documents
 [`claude -p`](https://code.claude.com/docs/en/headless), and as of December 2026 its
 use on a plan counts toward the plan's normal limits. Check both before relying on them.
 
-**Google AI Pro is not connected.** Google ended personal sign-in for Gemini CLI in
-June 2026. Its answers about calling the Antigravity program from other software
-conflict, and one says that it can lead to suspension. You can still use Gemini or
-Antigravity yourself as the `agent` writer, or to make pictures.
+**Google AI Pro is not a background writer.** Google ended personal sign-in for
+Gemini CLI in June 2026. The [Antigravity terms](https://antigravity.google/terms)
+allow its unmodified command line, also when another tool calls it, but not as "a raw
+model proxy for an external agent loop". A background writer comes close to that.
+Use Antigravity yourself as the `agent` writer instead.
 
-`MODEL_PROVIDER=agent` calls no program. It writes each step to a file for a coding
+`MODEL_PROVIDER=agent` is the most cautious choice for a personal plan, because you
+work in the vendor's own app and Fieldnote calls no program.
+It writes each step to a file for a coding
 agent you are working with. See
 [Ask an agent to write](user-guide.md#ask-an-agent-to-write).
 

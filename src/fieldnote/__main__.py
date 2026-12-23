@@ -36,9 +36,10 @@ def main():
     posts.add_argument("--angle", default="", help="The question or trade-off to focus on")
     posts.add_argument("--take", default="", help="Your own opinion, in your words")
     posts.add_argument("--no-wait", action="store_true", help="Return before the drafts are finished")
+    commands.add_parser("steps", help="Show a coding agent the writing steps that wait for it")
     args = parser.parse_args()
     try:
-        if args.command in {"start", "login", "posts"}:
+        if args.command in {"start", "login", "posts", "steps"}:
             from fieldnote import local
 
             settings = local.load_settings(args.env_file or Path(".env"), model_provider=getattr(args, "writer", None) if args.command == "start" else None)
@@ -47,6 +48,8 @@ def main():
             if args.command == "start":
                 configure_logging(settings)
                 local.start(settings, browser=not args.no_browser, database=not args.no_docker)
+            elif args.command == "steps":
+                run_async(local.next_steps(settings))
             else:
                 run_async(local.write_posts(settings, count=args.count, article=args.article, urls=args.url or [], topic=args.topic,
                                             angle=args.angle, take=args.take, wait=not args.no_wait))
