@@ -60,7 +60,7 @@ async def test_qualification_uses_production_policy_and_excludes_account_secrets
     assert body["response_format"]["json_schema"]["strict"] is True
     assert body["provider"]["max_price"] == {"prompt": 0, "completion": 0, "request": 0}
     assert body["provider"]["data_collection"] == "deny"
-    assert body["provider"]["allow_fallbacks"] is False
+    assert body["provider"]["allow_fallbacks"] is True
     serialized = json.dumps(report)
     assert all(secret not in serialized for secret in (
         "private-token", "private-account-label", "private-key-hash", "private-user", "omit",

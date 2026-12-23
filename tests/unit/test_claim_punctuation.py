@@ -14,7 +14,7 @@ def test_post_punctuation_citations_bind_previous_claim_not_empty_or_next_text()
     assert claims[0].assessment == "unsupported" and claims[0].reason == "numeric_claim_not_in_excerpt"
     assert claims[1].claim_text == "The model reaches 90% accuracy."
     assert claims[1].assessment == "supported"
-    assert claims[0].as_record()["assessor_version"] == "2"
+    assert claims[0].as_record()["assessor_version"] == "3"
 
 
 def test_multiple_trailing_markers_keep_both_excerpt_identities():

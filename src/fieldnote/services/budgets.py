@@ -6,8 +6,10 @@ and consumes every quota again. Accounting remains possible after cancellation
 or lease loss, because recording a bill must not authorize more generated work.
 """
 
+import asyncio
 import math
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -407,6 +409,27 @@ class BudgetService:
             return AccountingResult(
                 status, known_cost is not None, known_tokens is not None, bool(overrun)
             )
+
+
+async def reserve_when_ready(
+    reserve: Callable[[], Awaitable[CallReservation]], deadline: datetime, *, max_wait: float = 65.0,
+) -> CallReservation:
+    """Wait out a full per-minute window or a short circuit break in place.
+
+    Pacing must not spend one of the job's few attempts. Each try repeats the
+    execution fence, which keeps cancellation prompt. A longer wait still goes
+    back to the durable scheduler.
+    """
+    loop = asyncio.get_running_loop()
+    give_up = loop.time() + min(max_wait, (deadline - datetime.now(UTC)).total_seconds())
+    while True:
+        try:
+            return await reserve()
+        except BudgetError as exc:
+            wait = min(5.0, exc.retry_after or 1.0)
+            if exc.code not in {"provider_quota_wait", "provider_circuit_open"} or loop.time() + wait >= give_up:
+                raise
+        await asyncio.sleep(wait)
 
 
 @dataclass(frozen=True, slots=True)

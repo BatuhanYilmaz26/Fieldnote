@@ -14,11 +14,12 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 import httpx
 from fastapi import Depends, FastAPI, Header, Query, Request, Response
+from fastapi import Path as PathParameter
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.sse import EventSourceResponse, format_sse_event
@@ -37,11 +38,15 @@ from fieldnote.api.security import (
 )
 from fieldnote.domain import TERMINAL_STATES, CreateRunRequest
 from fieldnote.domain.publishing import PublicationRecordRequest, PublicationRequest
+from fieldnote.domain.voice import AuthorProfile
+from fieldnote.radar.poller import active_sources, poll_once
+from fieldnote.radar.store import RadarStore
+from fieldnote.radar.stories import build_stories, drafted_urls
 from fieldnote.services.citations import CitationError, render_citations, validate_citations
 from fieldnote.services.discovery import article_discovery
-from fieldnote.services.publishing import build_publication, publication_zip
+from fieldnote.services.publishing import build_publication, finished_posts, publication_zip
+from fieldnote.services.slop import find_slop
 from fieldnote.services.technical import source_metadata
-from fieldnote.services.topics import collect_feeds, rank_topics
 from fieldnote.settings import Settings
 from fieldnote.storage.pool import database_pool
 from fieldnote.storage.repository import Repository, StorageError
@@ -109,6 +114,11 @@ class EditRequest(BaseModel):
     markdown: str = Field(min_length=1, max_length=200000)
 
 
+class StoryChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    choice: Literal["saved", "dismissed"] | None = None
+
+
 class ReviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
     content_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
@@ -145,7 +155,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(configured.allowed_hosts))
     if configured.allowed_origins:
         app.add_middleware(CORSMiddleware, allow_origins=list(configured.allowed_origins),
-                           allow_credentials=True, allow_methods=["GET", "POST", "DELETE"],
+                           allow_credentials=True, allow_methods=["GET", "POST", "PUT", "DELETE"],
                            allow_headers=["Content-Type", "X-CSRF-Token", "Idempotency-Key", "Last-Event-ID"])
 
     def error(request, code, message, status, retryable=False, details=None):
@@ -242,20 +252,64 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         return response
 
-    @app.get("/api/v1/topics")
-    @app.post("/api/v1/topics/refresh")
-    async def topics(request: Request, owner: str = Depends(authenticated),
-                     days: int = Query(default=14, ge=1, le=90)):
-        repo = request.app.state.repository
-        snapshot, acquired = await repo.topic_snapshot(owner, refresh=request.method == "POST")
-        if acquired:
+    @app.get("/api/v1/radar")
+    async def radar(request: Request, owner: str = Depends(authenticated), days: int = Query(default=3, ge=1, le=14)):
+        store = RadarStore(request.app.state.repository.pool)
+        profile = await store.profile(owner) or {}
+        choices, seen_at = await store.choices(owner)
+        items = [item for item in await store.recent(days, owner=owner)
+                 if (item["channel"] == "fixture") == (configured.news_radar == "fixture")]
+        stories = await asyncio.to_thread(
+            build_stories, items, interests=tuple(profile.get("interests") or ()), choices=choices, seen_at=seen_at,
+            drafted_urls=drafted_urls(await request.app.state.repository.previous_briefs(owner)),
+        )
+        active = {source.id: source for source in active_sources(configured)}
+        health = [{**row, "publisher": active[row["source_id"]].publisher, "channel": active[row["source_id"]].channel}
+                  for row in await store.health() if row["source_id"] in active]
+        checked = [row["last_ok_at"] for row in health if row["last_ok_at"]]
+        return {
+            "mode": configured.news_radar, "search_enabled": configured.radar_search_enabled, "window_days": days,
+            "stories": stories, "new_notable": sum(story["notable"] and story["is_new"] for story in stories),
+            "updated_at": max(checked, default=None), "pending": sum(row["due"] for row in health),
+            "sources": {"total": len(active), "working": sum(row["failures"] == 0 and row["last_ok_at"] is not None for row in health),
+                        "failing": [{"publisher": row["publisher"], "code": row["last_error"]} for row in health if row["failures"]]},
+            "worker_online": configured.news_radar != "live" or any(
+                worker["alive"] for worker in await request.app.state.repository.workers(stale_seconds=configured.worker_stale_seconds)),
+        }
+
+    @app.post("/api/v1/radar/refresh", status_code=202)
+    async def refresh_radar(request: Request, owner: str = Depends(authenticated)):
+        del owner
+        store = RadarStore(request.app.state.repository.pool)
+        if configured.news_radar == "fixture":
             async with httpx.AsyncClient(trust_env=False) as client:
-                snapshot = await collect_feeds(client, fixture=configured.topic_discovery == "fixture")
-            await repo.save_topic_snapshot(owner, snapshot)
-        if snapshot is None:
-            return {"candidates": [], "failures": [], "fixture": configured.topic_discovery == "fixture",
-                    "notice": "Refresh to load ideas. Refreshes are limited to once every five minutes."}
-        return rank_topics(snapshot, await repo.previous_briefs(owner), days=days)
+                await poll_once(store, configured, client)
+            return {"requested": 1}
+        sources = active_sources(configured)
+        await store.register(sources)
+        return {"requested": await store.request_refresh(sources)}
+
+    @app.post("/api/v1/radar/seen", status_code=204)
+    async def radar_seen(request: Request, owner: str = Depends(authenticated)):
+        await RadarStore(request.app.state.repository.pool).mark_seen(owner)
+        return Response(status_code=204)
+
+    @app.post("/api/v1/radar/stories/{item_id}/choice", status_code=204)
+    async def radar_choice(change: StoryChoice, request: Request, owner: str = Depends(authenticated),
+                           item_id: str = PathParameter(pattern=r"^[a-f0-9]{32}$")):
+        await RadarStore(request.app.state.repository.pool).choose(owner, item_id, change.choice)
+        return Response(status_code=204)
+
+    @app.get("/api/v1/profile")
+    async def profile(request: Request, owner: str = Depends(authenticated)):
+        saved = await RadarStore(request.app.state.repository.pool).profile(owner)
+        return {"saved": saved is not None, "profile": AuthorProfile.model_validate(saved or {}).model_dump(mode="json")}
+
+    @app.put("/api/v1/profile")
+    async def save_profile(change: AuthorProfile, request: Request, owner: str = Depends(authenticated)):
+        data = change.model_dump(mode="json")
+        await RadarStore(request.app.state.repository.pool).save_profile(owner, data)
+        return {"saved": True, "profile": data}
 
     @app.post("/api/v1/runs", status_code=202)
     async def submit(brief: CreateRunRequest, request: Request, owner: str = Depends(authenticated),
@@ -312,6 +366,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             citation_map.get("editable_markdown", saved["markdown"]),
             citation_map.get("headline_options", []),
         )
+        voice = await RadarStore(request.app.state.repository.pool).profile(owner) or {}
+        saved["style_findings"] = [finding.as_dict() for finding in find_slop(
+            citation_map.get("editable_markdown", saved["markdown"]), language=citation_map.get("language", "en"),
+            banned=tuple(voice.get("avoid") or ()),
+        )]
         return saved
 
     @app.get("/api/v1/runs/{run_id}/revisions")
@@ -342,6 +401,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             owner, run_id, str(change.parent_revision), rendered,
             citation_map={"sources": sources_by_id, "editable_markdown": change.markdown, "language": language,
                           "headline_options": parent.get("citation_map", {}).get("headline_options", []),
+                          "social_drafts": parent.get("citation_map", {}).get("social_drafts", ""),
                           "research_limitations": parent.get("citation_map", {}).get("research_limitations", [])},
         )
 
@@ -379,6 +439,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         package = await repo.save_publication_package(owner, str(run_id), str(revision_id),
                                                       change.content_hash, change.model_dump(mode="json"), data)
         return await repo.publication_package(owner, str(run_id), package["id"])
+
+    @app.get("/api/v1/ready")
+    async def ready_to_post(request: Request, owner: str = Depends(authenticated)):
+        drafts = await request.app.state.repository.finished_drafts(owner)
+        return {"writer": configured.model_provider, "drafts": [{
+            "run_id": row["id"], "accepted_at": row["accepted_at"], "review_status": row["review_status"],
+            "synthetic": row["synthetic"], "posted": row["posted"],
+            "format": row["request"].get("format", "article"),
+            "title": article_discovery(row["markdown"])["title"] or row["request"]["topic"],
+        } for row in drafts]}
+
+    @app.get("/api/v1/runs/{run_id}/ready")
+    async def ready_draft(run_id: UUID, request: Request, owner: str = Depends(authenticated)):
+        """The latest saved texts with posting steps. A saved package keeps the author's own edits."""
+        repo = request.app.state.repository
+        run = await repo.get_run(owner, str(run_id))
+        article = await repo.get_article(owner, str(run_id))
+        saved = next((row for row in await repo.publication_packages(owner, str(run_id)) if not row["stale"]), None)
+        package = await repo.publication_package(owner, str(run_id), saved["id"]) if saved else None
+        return finished_posts(article, run["request"], package["data"] if package and not package["stale"] else None)
 
     @app.get("/api/v1/runs/{run_id}/packages")
     async def packages(run_id: UUID, request: Request, owner: str = Depends(authenticated)):

@@ -1,13 +1,20 @@
 import { createPublishingController } from "./publishing.js?handoff=1";
 import { migratePreferences } from "./preferences.js";
 import { createFormValidation } from "./validation.js";
+import { createRadarController } from "./radar.js";
+import { createReadyController } from "./ready.js";
+import { createVoiceController } from "./voice.js";
 let publishing;
 let briefValidation;
+let radar;
+let ready;
+let voice;
 // Fieldnote browser client.
 // Security boundary: untrusted Markdown is rendered with DOM text nodes only.
 // Raw HTML, images, remote assets and authored links are never inserted.
 
 const $ = (id) => document.getElementById(id);
+const REVIEW_LABELS = { approved: "Approved", needs_review: "Needs review", unassessed: "Not reviewed" };
 const TERMINAL = new Set(["succeeded", "needs_review", "failed", "cancelled"]);
 const STATE_LABELS = {
   queued: "Queued",
@@ -179,21 +186,23 @@ function setDraftTask(task) {
 function showWorkspace(view, focus = false) {
   state.view = view;
   document.body.dataset.workspace = view;
-  for (const name of ["compose", "library", "draft"]) {
+  for (const name of ["compose", "library", "draft", "radar", "ready", "voice"]) {
     $(name === "compose" ? "composer-view" : `${name}-view`).hidden = name !== view;
   }
-  $("workspace-label").textContent = view === "library" ? "Draft library" : "Writing studio";
-  $("nav-studio").toggleAttribute("aria-current", view !== "library");
-  $("nav-library").toggleAttribute("aria-current", view === "library");
-  if (view === "library") $("nav-library").setAttribute("aria-current", "page");
-  else $("nav-studio").setAttribute("aria-current", "page");
+  const places = { library: "Draft library", radar: "News radar", ready: "Ready to post", voice: "Your voice" };
+  $("workspace-label").textContent = places[view] || "Writing studio";
+  for (const name of ["studio", "library", "radar", "ready", "voice"]) {
+    if ((places[view] ? view : "studio") === name) $(`nav-${name}`).setAttribute("aria-current", "page");
+    else $(`nav-${name}`).removeAttribute("aria-current");
+  }
+  if (view !== "radar") radar?.close();
   if (view !== "draft") setFocusMode(false);
   closeNavigation();
   document.title = view === "draft" && state.run
     ? `${state.run.request.topic} — Fieldnote`
-    : `${view === "library" ? "Draft library" : "Writing studio"} — Fieldnote`;
+    : `${places[view] || "Writing studio"} — Fieldnote`;
   if (focus) {
-    const target = view === "compose" ? "topic" : view === "library" ? "draft-search" : "draft-title";
+    const target = { compose: "topic", library: "draft-search", radar: "radar-title", ready: "ready-title", voice: "voice-title" }[view] || "draft-title";
     $(target).focus();
   }
 }
@@ -236,6 +245,11 @@ async function openComposer(fresh = false) {
   updateBriefDetails();
   renderHistory();
   showWorkspace("compose", true);
+}
+
+function day(value) {
+  const date = new Date(value || NaN);
+  return Number.isFinite(date.getTime()) ? date.toLocaleDateString() : "unknown";
 }
 
 function updateBriefDetails() {
@@ -729,6 +743,7 @@ const PIPELINE = [
   ["sections", "Sections"],
   ["review", "Review"],
 ];
+const SOCIAL_PIPELINE = [["accepted", "Brief accepted"], ["research", "Research"], ["posts", "Write posts"], ["review", "Review"]];
 
 function pipelineReached(run) {
   // Deepest stage this run is known to have reached, inferred from live
@@ -737,6 +752,11 @@ function pipelineReached(run) {
   const progress = run && run.progress ? run.progress : {};
   const sources = Number(progress.sources) || 0;
   const sections = Number(progress.sections) || 0;
+  if (run.request.format === "social") {
+    if (run.state === "needs_review" || run.state === "succeeded") return 3;
+    if (seen.has("research_completed") || sources > 0) return 2;
+    return run.state === "running" || seen.has("policy_ready") ? 1 : 0;
+  }
   let reached = 0;
   if (run.state === "running" || seen.has("policy_ready")
     || seen.has("research_completed") || seen.has("source_added") || sources > 0) reached = 1;
@@ -765,7 +785,7 @@ function renderPipeline() {
       ? `${progress.unsupported_claims} to check`
       : "",
   };
-  for (const [index, [stageId, label]] of PIPELINE.entries()) {
+  for (const [index, [stageId, label]] of (run.request.format === "social" ? SOCIAL_PIPELINE : PIPELINE).entries()) {
     const item = document.createElement("li");
     item.dataset.stage = stageId;
     if (index < reached || completed) item.dataset.status = "done";
@@ -1205,11 +1225,11 @@ function renderSources(sources) {
     meta.textContent = [
       source.source_kind || "Unclassified source",
       source.provider || "unknown",
-      `published ${source.published_at || "unknown"}`,
-      source.updated_at && `publisher update ${source.updated_at}`,
-      source.origin_last_modified_at && `origin Last-Modified ${source.origin_last_modified_at}`,
-      `retrieved ${source.retrieved_at || "unknown"}`,
-      source.revalidated_at && `revalidated ${source.revalidated_at}`,
+      `published ${day(source.published_at)}`,
+      source.updated_at && `publisher update ${day(source.updated_at)}`,
+      source.origin_last_modified_at && `page changed ${day(source.origin_last_modified_at)}`,
+      `retrieved ${day(source.retrieved_at)}`,
+      source.revalidated_at && `checked again ${day(source.revalidated_at)}`,
       source.extraction_state || "stored",
     ].filter(Boolean).join(" · ");
     item.append(meta);
@@ -1258,7 +1278,7 @@ function renderRevisionOptions() {
   for (const [index, revision] of state.revisions.entries()) {
     const option = document.createElement("option");
     option.value = revision.id;
-    option.textContent = `${index === 0 ? "Latest · " : ""}${revision.author_type === "human" ? "Your edit" : "Generated"} · ${revision.assessment_status || revision.review_status} · ${new Date(revision.created_at).toLocaleString()}`;
+    option.textContent = `${index === 0 ? "Latest · " : ""}${revision.author_type === "human" ? "Your edit" : "Generated"} · ${REVIEW_LABELS[revision.assessment_status || revision.review_status] || "Not reviewed"} · ${new Date(revision.created_at).toLocaleString()}`;
     select.append(option);
   }
   if (state.article) select.value = state.article.id;
@@ -1280,6 +1300,7 @@ function renderArticle() {
   // disclosure that must never be hidden by the editable body.
   renderMarkdown($("preview"), article.markdown);
   renderDiscovery(article);
+  renderWording(article.style_findings || []);
   renderReview(article);
   renderRevisionOptions();
   setDownload(article.id, article.content_hash);
@@ -1287,6 +1308,19 @@ function renderArticle() {
   updateEditingControls();
   $("conflict").hidden = state.conflictText === null;
   if (state.conflictText !== null) $("conflict-message").textContent = state.conflictText;
+}
+
+function renderWording(findings) {
+  $("wording-panel").hidden = findings.length === 0;
+  $("wording").replaceChildren(...findings.map((finding) => {
+    const item = document.createElement("li");
+    const text = document.createElement("p"); text.textContent = finding.message; item.append(text);
+    if (finding.examples.length) {
+      const found = document.createElement("p"); found.className = "help";
+      found.textContent = `Found: ${finding.examples.join("; ")}`; item.append(found);
+    }
+    return item;
+  }));
 }
 
 function renderDiscovery(article) {
@@ -1380,6 +1414,8 @@ async function selectRun(id, options = {}) {
         $(field).value = run.request[field] ?? (field === "language" ? "en" : field === "editorial_profile" ? "standard" : "");
       }
       $("reference_urls").value = (run.request.reference_urls || []).join("\n");
+      $("format").value = run.request.format || "article";
+      updateFormat();
       for (const destination of ["medium", "linkedin", "x"]) $("destination-" + destination).checked = (run.request.destinations || ["medium", "linkedin", "x"]).includes(destination);
       $("brief-extra").open = Boolean(run.request.instructions);
       updateBriefDetails();
@@ -1421,8 +1457,14 @@ function researchWarning() {
   return true;
 }
 
+function chosenDestinations() {
+  const names = $("format").value === "social" ? ["linkedin", "x"] : ["medium", "linkedin", "x"];
+  return names.filter((name) => $("destination-" + name).checked);
+}
+
 function buildBrief() {
   return {
+    format: $("format").value,
     topic: $("topic").value.trim(),
     audience: $("audience").value.trim(),
     tone: $("tone").value,
@@ -1430,7 +1472,7 @@ function buildBrief() {
     target_words: Number($("target_words").value),
     research_mode: $("research_mode").value,
     instructions: $("instructions").value.trim(),
-    destinations: ["medium", "linkedin", "x"].filter((name) => $("destination-" + name).checked),
+    destinations: chosenDestinations(),
     editorial_profile: $("editorial_profile").value,
     angle: $("angle").value.trim(),
     author_notes: $("author_notes").value.trim(),
@@ -1616,43 +1658,35 @@ async function deleteRun() {
   }
 }
 
-async function refreshTopics() {
-  const button = $("refresh-topics");
-  button.disabled = true;
-  $("topic-status").textContent = "Loading topic ideas…";
-  try {
-    const result = await api(`/api/v1/topics/refresh?days=${$("topic-window").value}`, { method: "POST" });
-    $("topic-ideas").replaceChildren();
-    $("topic-status").textContent = `${result.fixture ? "Synthetic demonstration. " : ""}${result.candidates.length} ${result.candidates.length === 1 ? "idea" : "ideas"}. ${result.notice} ${result.failures.length ? `${result.failures.length} feeds unavailable. ` : ""}Refreshes reuse the last result for five minutes.`;
-    for (const topic of result.candidates) {
-      const item = document.createElement("li");
-      const heading = document.createElement("h3");
-      heading.textContent = topic.title;
-      const meta = document.createElement("p");
-      meta.className = "help";
-      meta.textContent = `${topic.publisher} · ${topic.source_kind} · published ${topic.published_at || "unknown"} · retrieved ${topic.retrieved_at}. ${topic.reason} ${topic.warning}`;
-      const description = document.createElement("p"); description.textContent = topic.summary;
-      const link = document.createElement("a"); link.textContent = "Inspect source";
-      link.href = safeExternalUrl(topic.url); link.target = "_blank"; link.rel = "noopener noreferrer";
-      const use = document.createElement("button"); use.type = "button"; use.className = "secondary"; use.textContent = "Use this idea";
-      use.addEventListener("click", () => {
-        $("topic").value = topic.title;
-        $("reference_urls").value = topic.related_urls.slice(0, 4).join("\n");
-        $("research_mode").value = "required";
-        updateBriefDetails(); $("topic").focus();
-        announce("Topic and source URLs added to your brief. Choose your own angle before drafting.");
-      });
-      const actions = document.createElement("div"); actions.className = "actions"; actions.append(link, use);
-      item.append(heading, meta, description, actions); $("topic-ideas").append(item);
-    }
-  } catch (error) { $("topic-status").textContent = "Topic ideas could not be loaded. You can still enter your own topic."; showError(error); }
-  finally { button.disabled = false; }
+function updateFormat() {
+  const social = $("format").value === "social";
+  $("length-field").hidden = social;
+  $("medium-choice").hidden = social;
+  $("format-help").textContent = social
+    ? "One LinkedIn post, one X post and an X thread, written for each feed."
+    : "A longer piece for Medium, with LinkedIn and X posts written from it.";
+}
+
+async function draftFromStory(story, format) {
+  if (!await confirmDiscard()) return;
+  state.editorDirty = false;
+  state.publicationDirty = false;
+  await openComposer(true);
+  $("format").value = format;
+  updateFormat();
+  $("topic").value = story.title.slice(0, 500);
+  $("reference_urls").value = story.draft_urls.join("\n");
+  $("brief-sources").open = true;
+  $("research_mode").value = "required";
+  updateBriefDetails();
+  showWorkspace("compose");
+  $("author_notes").focus();
+  announce("Story added to your brief. Write your take, then create the draft.");
 }
 
 function wireEvents() {
   briefValidation = createFormValidation($("brief-form"), { announce, custom: {
-    "destination-medium": () => ["medium", "linkedin", "x"].some(name => $("destination-" + name).checked)
-      ? "" : "Select at least one publishing destination.",
+    "destination-linkedin": () => chosenDestinations().length ? "" : "Select at least one place to publish.",
     reference_urls: field => {
       const urls = field.value.split(/\r?\n/).map(url => url.trim()).filter(Boolean);
       if (urls.length > 4) return "Add up to four source URLs, one per line.";
@@ -1666,7 +1700,14 @@ function wireEvents() {
   publishing = createPublishingController({ api, state, showError, announce, renderMarkdown });
   $("writing-task").addEventListener("click", () => setDraftTask("write"));
   $("publishing-task").addEventListener("click", () => { setFocusMode(false); setDraftTask("publish"); });
-  $("refresh-topics").addEventListener("click", refreshTopics);
+  radar = createRadarController({ api, showError, announce, safeExternalUrl, onDraft: draftFromStory });
+  ready = createReadyController({ api, showError, announce, safeExternalUrl, onEdit: (run) => selectRun(run).catch(showError) });
+  $("nav-ready").addEventListener("click", () => { showWorkspace("ready", true); ready.open(); });
+  voice = createVoiceController({ api, showError, announce });
+  $("format").addEventListener("change", updateFormat);
+  $("brief-form").addEventListener("reset", () => window.setTimeout(updateFormat, 0));
+  $("nav-radar").addEventListener("click", () => { showWorkspace("radar", true); radar.open(); });
+  for (const id of ["nav-voice", "open-voice"]) $(id).addEventListener("click", () => showWorkspace("voice", true));
   $("new-draft").addEventListener("click", () => openComposer(true));
   $("library-new").addEventListener("click", () => openComposer(true));
   $("back-to-brief").addEventListener("click", () => openComposer(false));
@@ -1822,7 +1863,7 @@ function wireEvents() {
     loadArticle(selected).catch(showError);
   });
   window.addEventListener("beforeunload", (event) => {
-    if (state.editorDirty || state.publicationDirty) { event.preventDefault(); event.returnValue = ""; }
+    if (state.editorDirty || state.publicationDirty || voice?.isDirty()) { event.preventDefault(); event.returnValue = ""; }
   });
   window.addEventListener("online", () => {
     setConnection("Online", "live");
@@ -1843,6 +1884,7 @@ async function start() {
   loadStoredTheme();
   wireEvents();
   updateBriefDetails();
+  updateFormat();
   showWorkspace("compose");
   try {
     let session;
@@ -1861,7 +1903,11 @@ async function start() {
     $("notice-text").textContent = session.fixture
       ? "Local fixture profile: synthetic model and research fixtures. No live AI or web research is used."
       : "Local profile. Check the configured provider and evidence labels before publishing.";
+    radar.load();
+    voice.load().catch(() => {});
     await refreshHistory();
+    // The posts command links here.
+    if (location.hash === "#ready" && state.view === "compose" && !$("topic").value.trim()) { showWorkspace("ready"); await ready.open(); }
     const saved = localStorage.getItem("fieldnote.run");
     // A session restore must not replace navigation or a brief the person
     // started while the initial history request was still in flight.

@@ -9,7 +9,7 @@ from typing import Any
 from fieldnote.providers.base import DispatchAdmissionError, ProviderError, ResearchResults
 from fieldnote.providers.research_response import source_identity
 from fieldnote.providers.tinyfish import TinyFishResearchGateway
-from fieldnote.services.budgets import BudgetError, BudgetService
+from fieldnote.services.budgets import BudgetError, BudgetService, reserve_when_ready
 from fieldnote.services.research import ResearchGateway
 from fieldnote.services.urls import UnsafeURL, canonicalize_url
 from fieldnote.settings import Settings
@@ -53,10 +53,13 @@ class AccountedResearch:
         digest = hashlib.sha256(target.encode("utf-8")).hexdigest()[:16]
         identity = f"research/{self.claim.generation}/{self.sequence}/{operation}/{digest}"
         try:
-            reservation = await self.budget.reserve_call(
-                self.claim, identity, max_tokens=0,
-                estimated_cost_usd=Decimal(cap) / Decimal(1_000_000),
-                url_count=urls,
+            reservation = await reserve_when_ready(
+                lambda: self.budget.reserve_call(
+                    self.claim, identity, max_tokens=0,
+                    estimated_cost_usd=Decimal(cap) / Decimal(1_000_000),
+                    url_count=urls,
+                ),
+                datetime.fromisoformat(str(self.claim.run["deadline_at"])),
             )
         except BudgetError as exc:
             raise ResearchDispatchError(exc.code, retryable=exc.retryable, retry_after=exc.retry_after) from None
@@ -142,6 +145,7 @@ class AccountedResearch:
                 if not timedelta() <= age <= timedelta(days=1):
                     continue
                 excerpt["flags"] = [flag for flag in excerpt.get("flags", []) if flag != "possible_numeric_conflict"]
+                excerpt.pop("disputed_numbers", None)
                 previous[url] = {**snapshot, "fixture": False, "cost_micro_usd": 0}
                 if age <= timedelta(seconds=self.cache_seconds):
                     cached[url] = previous[url]

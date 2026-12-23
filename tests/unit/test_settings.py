@@ -88,3 +88,26 @@ def test_dotenv_is_loaded_only_when_named(tmp_path: object) -> None:
     path = Path(str(tmp_path)) / "settings.env"
     path.write_text("MAX_MODEL_CALLS=9\n", encoding="utf-8")
     assert Settings(_env_file=path).max_model_calls == 9
+
+
+def test_live_mode_is_one_switch_that_still_needs_keys():
+    live = Settings(_env_file=None, live_mode=True, openrouter_api_key="o", tinyfish_api_key="t", openrouter_model="vendor/model:free",
+                    openrouter_fallback_models=("vendor/other:free",))
+    assert (live.model_provider, live.research_provider, live.news_radar) == ("openrouter", "tinyfish", "live")
+    assert live.model_allowlist == ("vendor/model:free", "vendor/other:free") and live.radar_search_enabled
+    assert live.provider_data_collection == "deny" and live.model_policy == "free_only"
+    assert (live.openrouter_reasoning_max_tokens, live.openrouter_reasoning_effort) == (1500, None)
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, live_mode=True)
+    assert Settings(_env_file=None, live_mode="false").model_provider == "fixture"
+
+
+def test_compose_database_names_may_share_the_env_file(tmp_path):
+    path = tmp_path / ".env"
+    path.write_text("POSTGRES_USER=a\nPOSTGRES_PASSWORD=b\nPOSTGRES_DB=c\nLIVE_MODE=false\n", encoding="utf-8")
+    assert Settings(_env_file=path).live_mode is False
+
+
+def test_free_policy_rejects_paid_fallback_models():
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, openrouter_fallback_models=("vendor/paid",))

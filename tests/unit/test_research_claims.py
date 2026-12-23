@@ -227,6 +227,24 @@ def test_numeric_conflict_flags_both_excerpts() -> None:
     assert all("possible_numeric_conflict" in item["flags"] for item in values.values())
 
 
+def test_a_disagreement_disputes_its_own_numbers_only() -> None:
+    left = excerpt("src_a", "The release shipped 12 units to the same regional warehouse. It weighs 40 kilograms when packed.")
+    right = excerpt("src_b", "The release shipped 15 units to the same regional warehouse.")
+    flag_conflicts({left["id"]: left, right["id"]: right})
+    assert assess_claim("The release shipped 12 units.", [left])[0] == "conflicting"
+    assert assess_claim("It weighs 40 kilograms packed.", [left])[0] == "supported"
+
+
+def test_page_furniture_and_shared_sentences_are_not_disagreements() -> None:
+    page = (
+        "## Models mentioned in this article 6\n\n## Papers mentioned in this article 3\n\n"
+        "Reads on the phone took 40 milliseconds each. Reads on the laptop took 12 milliseconds each."
+    )
+    left, right = excerpt("src_a", page), excerpt("src_b", page + " A second page repeats it.")
+    flag_conflicts({left["id"]: left, right["id"]: right})
+    assert left["flags"] == [] and right["flags"] == []
+
+
 def test_claim_assessment_is_conservative_about_numbers_and_conflicts() -> None:
     supported = excerpt("src_a", "Python 3.13 was released in October 2024 with free-threaded support.")
     assert assess_claim("Python 3.13 was released in October 2024.", [supported])[0] == "supported"

@@ -15,7 +15,7 @@ class PublicationRequest(DomainModel):
     content_hash: Hash
     canonical_url: str | None = None
     linkedin_text: Annotated[str, StringConstraints(strict=True, max_length=3000)] | None = None
-    x_posts: Annotated[tuple[Annotated[str, StringConstraints(strict=True, max_length=5000)], ...], Field(min_length=1, max_length=5)] | None = None
+    x_posts: Annotated[tuple[Annotated[str, StringConstraints(strict=True, max_length=5000)], ...], Field(min_length=1, max_length=6)] | None = None
     thread_length: Literal[1, 3, 4, 5] = 1
     disclosure: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=500)] | None = None
     search_title: Annotated[str, StringConstraints(strict=True, strip_whitespace=True, min_length=1, max_length=300)] | None = None

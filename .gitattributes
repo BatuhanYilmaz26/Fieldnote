@@ -2,3 +2,4 @@
 /evaluation/corpus/** text eol=lf
 # Preserve reviewed upstream bytes and their per-file hashes.
 /src/fieldnote/_vendor/** -text
+*.cmd text eol=crlf

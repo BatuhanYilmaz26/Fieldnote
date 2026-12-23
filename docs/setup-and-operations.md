@@ -9,6 +9,111 @@ For the browser journey, see the [user guide](user-guide.md). For every setting
 and provider gate, see [configuration](configuration.md) and
 [providers](providers.md).
 
+## Everyday use on Windows
+
+This runs Fieldnote on your own computer and writes with a subscription you
+already pay for. Docker runs only the database.
+
+### Set it up once
+
+1. Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) and
+   [uv](https://docs.astral.sh/uv/), then create the
+   [Python environment](#windows-powershell).
+2. Copy `.env.example` to `.env` and set `POSTGRES_PASSWORD` to any long random value.
+3. Add a free [TinyFish](https://agent.tinyfish.ai/) key as `TINYFISH_API_KEY`.
+4. Set `LIVE_MODE=true` and choose the writer:
+
+| `MODEL_PROVIDER` | Who writes | Sign in once |
+|---|---|---|
+| `codex` | Codex, on your ChatGPT plan | `.\fieldnote login codex` |
+| `claude` | Claude Code, on your Claude plan | `.\fieldnote login claude` |
+| `agent` | A coding agent you have open, see [Ask an agent to write](user-guide.md#ask-an-agent-to-write) | Nothing |
+
+The sign-in belongs to that program. Fieldnote never sees or stores it. See
+[subscriptions](providers.md#your-own-subscription) for the limits.
+
+### Every day
+
+```powershell
+.\fieldnote start
+```
+
+This starts the database, updates it, collects news and opens
+`http://127.0.0.1:8000/#ready`. Leave the window open; `Ctrl+C` stops it. News
+is collected only while it runs. In a second window:
+
+```powershell
+.\fieldnote posts --count 3
+```
+
+| Option | Effect |
+|---|---|
+| `--count 3` | How many stories, 1 to 10. Saved stories come first, then the highest ranked from different publishers |
+| `--article` | A Medium article with LinkedIn and X posts about it |
+| `--url https://…` | Write about this page. Repeat it for up to four sources and add `--topic` |
+| `--take "…"` | Your own opinion, which the posts are built around. This makes the biggest difference |
+| `--no-wait` | Return at once and let the drafts finish in the background |
+
+Use `.\fieldnote start --writer claude` to change the writer for one session, for
+example when one plan has reached its limit.
+
+Do not run `docker compose up` at the same time: its containers have no Codex or
+Claude Code. `start` stops them if they are running. The database listens on
+`127.0.0.1:55433`; change that with `DATABASE_PORT`.
+
+## Quick start with Docker
+
+This needs Docker with Compose 2.24 or newer, and nothing else. It writes with an
+OpenRouter model.
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Set `POSTGRES_PASSWORD` in `.env` to any long random value, then start it:
+
+```powershell
+docker compose up -d --build
+```
+
+Open `http://127.0.0.1:8000`. Fieldnote restarts with Docker, so the news radar
+keeps working in the background.
+
+### Real news and real drafts
+
+1. Create an API key at [OpenRouter](https://openrouter.ai/settings/keys) and one
+   at [TinyFish](https://agent.tinyfish.ai/). Search and Fetch are
+   [free on TinyFish](https://www.tinyfish.ai/pricing), with rate limits.
+2. Put both in `.env` as `OPENROUTER_API_KEY` and `TINYFISH_API_KEY`.
+3. Set `LIVE_MODE=true`.
+4. Choose who writes, and uncomment that block in `.env`:
+
+| Choice | Cost | Quality and speed | Privacy |
+|---|---|---|---|
+| **A paid model with limits** | You pay per draft, up to `RUN_BUDGET_USD` for each and `USER_DAILY_BUDGET_USD` for each day. See the estimate below | Best. Recommended for posts you publish under your name | `PROVIDER_DATA_COLLECTION=deny` stays on |
+| **Free models** | Nothing | Weaker writing. Sometimes slow or unavailable, with a daily limit | Most free hosts may train on prompts, so this needs `PROVIDER_DATA_COLLECTION=allow` |
+
+5. Run `docker compose up -d --build` again.
+
+In a live test on 23 December 2026, a set of posts took 6 model requests and
+about 77,000 tokens, and a 400-word article with its posts took 14 requests and
+about 148,000 tokens. Both were rewritten twice, which is the maximum.
+
+- **Free:** OpenRouter allows [50 free requests a day](https://openrouter.ai/docs/api_reference/limits),
+  or 1,000 once you have bought at least 10 credits. Fifty is about eight sets of
+  posts or three articles.
+- **Paid, estimated from those tokens:** with Claude Sonnet 5.6 at $2 and $10 per
+  million tokens, roughly $0.30 for posts and $0.60 for an article. With Claude
+  Haiku 5.5 at $0.10 and $0.50, about $0.02 to $0.03. No paid model was run in
+  this test, so check your first real cost on OpenRouter.
+
+`LIVE_MODE=true` confirms that both keys belong to accounts you may use, and
+that you accept their terms. It sets the individual switches described in
+[configuration](configuration.md). A paid model is never used unless
+`MODEL_POLICY=budgeted` and all limits are set.
+
+The rest of this guide covers running without Docker, tests and maintenance.
+
 ## What you need
 
 - Windows 10/11 or a current Linux distribution.
@@ -17,7 +122,7 @@ and provider gate, see [configuration](configuration.md) and
 - PostgreSQL 18, either installed locally or started with Docker.
 - Docker Engine/Desktop only if you want the Compose profile.
 
-No OpenRouter, Treg or Tavily account is needed for the fixture profile.
+No provider account is needed for the fixture profile.
 Before using live models, qualify your OpenRouter account with the
 [one-request check](providers.md#check-your-openrouter-account). Treg has a qualified
 route, but another account or routing change needs its own check. See the
@@ -260,9 +365,8 @@ providers. It needs no database or network:
 .venv/bin/python scripts/evaluate.py --baseline evaluation/corpus/v2/baseline.json
 ```
 
-The accepted result is 50/50 cases and 466/466 checks with result hash
-`21bb9e5aba1732f657c54664ccfda0f76c45db5c10874359c1bf83e258e05ef5`. The
-baseline comparison fails if the result changes. Do not edit the baseline
+The accepted result is 50/50 cases and 466/466 checks, with the result hash stored
+in `baseline.json`. The baseline comparison fails if the result changes. Do not edit the baseline
 without reviewing the change. The 28 source-dependent entries in `live.jsonl`
 are not executed by the fixture evaluator; they require qualified live
 providers.
@@ -325,7 +429,6 @@ and the worker. The database is not published to the host; only
 ```powershell
 Copy-Item .env.example .env
 # Set POSTGRES_PASSWORD to a local-only value in .env.
-$env:POSTGRES_PASSWORD = 'local-only-password'
 docker compose up -d --build
 docker compose ps
 docker compose logs --tail 50 api worker
@@ -336,7 +439,6 @@ Invoke-RestMethod http://127.0.0.1:8000/ready
 ```bash
 cp .env.example .env
 # Set POSTGRES_PASSWORD to a local-only value in .env.
-export POSTGRES_PASSWORD='local-only-password'
 docker compose up -d --build
 docker compose ps
 docker compose logs --tail 50 api worker
@@ -344,8 +446,11 @@ curl -fsS http://127.0.0.1:8000/live
 curl -fsS http://127.0.0.1:8000/ready
 ```
 
-Compose reads `.env` automatically for variable substitution; the Python CLI
-still needs `--env-file`. `POSTGRES_PASSWORD` is mandatory and Compose fails
+Compose reads `.env` for the database password and passes the file to the API and
+worker, so every setting in [configuration](configuration.md) can go there.
+Values that keep the local profile safe, such as authentication and hosts, are
+fixed in `compose.yaml` and win over `.env`. The Python CLI still needs
+`--env-file`. `POSTGRES_PASSWORD` is mandatory and Compose fails
 fast if it is missing. The `migrate` service must exit `0` before the API and
 worker start. Stop the stack with:
 
@@ -467,11 +572,11 @@ identify an invalid setting without printing its value.
 
 ## Boundaries
 
-This profile is local and fixture-only. It does not qualify live OpenRouter or
-Treg behavior, hosted OIDC identity, human factual review, deployed load or
+This profile is for one person on one computer. It does not qualify every live
+model or research route, hosted OIDC identity, human factual review, deployed load or
 fault behavior, or release acceptance. The manual screen-reader sample for the
 browser is still a pre-public-release item. See the root
-[README](../README.md#local-use-and-providers) for the project overview and local-use guidance.
+[README](../README.md#local-deployment) for the project overview and local-use guidance.
 
 
 ### Upgrading an existing workspace to Fieldnote

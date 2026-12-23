@@ -23,6 +23,62 @@ $env:ENABLE_EXTERNAL_CALLS = "false"
 
 Follow [setup and operations](setup-and-operations.md) for database creation and application startup. These commands only configure the current PowerShell session; they do not create a database or enable a provider.
 
+## Live mode
+
+`LIVE_MODE=true` is the one switch for everyday use. It sets
+`MODEL_PROVIDER=openrouter`, `RESEARCH_PROVIDER=tinyfish`, `NEWS_RADAR=live`,
+`ENABLE_EXTERNAL_CALLS=true`, both qualification flags and
+`OPENROUTER_REASONING_MAX_TOKENS=1500`. Any of these you set yourself wins. Both API
+keys are required, and startup fails without them. It changes no privacy or
+spending setting. With `MODEL_PROVIDER=codex`, `claude` or `agent`, only the
+TinyFish key is required.
+
+### Writing with a subscription
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `MODEL_PROVIDER` | `openrouter` in live mode | `codex`, `claude` or `agent` write without a model API key |
+| `WRITER_MODEL` | the program's own default | Model name passed to Codex or Claude Code |
+| `WRITER_EFFORT` | `medium` | `low`, `medium` or `high` reasoning |
+| `WRITER_PROGRAM` | found automatically | Full path of the program, if it is not on `PATH` |
+| `WRITER_HANDOFF_FOLDER` | `.local/handoff` | Where `agent` steps are exchanged |
+| `DATABASE_PORT` | `55433` | Port of the Docker database on this computer, used by `fieldnote start` |
+
+These writers need local authentication. A step may take 300 seconds, or 1,500
+with `agent`, and a draft 3,600 seconds, unless you set `MODEL_TIMEOUT_SECONDS` or
+`MAX_RUN_SECONDS`.
+
+### Choosing the model
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `OPENROUTER_MODEL` | `openrouter/free` | The model that plans, writes and reviews. It must support structured outputs |
+| `OPENROUTER_FALLBACK_MODELS` | `[]` | Up to three other models, as a JSON array, used when the first is unavailable |
+| `PROVIDER_DATA_COLLECTION` | `deny` | `allow` also permits hosts that may store or train on prompts. Most `:free` models need it; with `deny` they return "currently unavailable" |
+| `OPENROUTER_REASONING_MAX_TOKENS` | unset, 1500 in live mode | Limit on hidden reasoning, which otherwise can use up all the time and output allowed for a draft. Set it empty for a model without this option |
+| `OPENROUTER_REASONING_EFFORT` | unset | `none` to `high`, used instead of the limit. Current Claude models follow this and ignore the limit |
+| `OPENROUTER_TEMPERATURE` | unset | Sent only when set. Some current models reject it |
+| `PROVIDER_REQUIRE_PARAMETERS` | `true` | Use only hosts that support every option sent |
+
+A paid model needs `MODEL_POLICY=budgeted`, its two prices per million tokens,
+`OPENROUTER_PROVIDER_ALLOWLIST`, `RUN_BUDGET_USD` and `USER_DAILY_BUDGET_USD`. For
+example, at the prices OpenRouter listed on 23 December 2026:
+
+```
+MODEL_POLICY=budgeted
+OPENROUTER_MODEL=anthropic/claude-sonnet-5.6
+OPENROUTER_PROVIDER_ALLOWLIST=["anthropic"]
+OPENROUTER_INPUT_PRICE_PER_MILLION=2
+OPENROUTER_OUTPUT_PRICE_PER_MILLION=10
+OPENROUTER_REASONING_EFFORT=low
+RUN_BUDGET_USD=1
+USER_DAILY_BUDGET_USD=3
+```
+
+Check [the model's page](https://openrouter.ai/anthropic/claude-sonnet-5.6)
+before you copy these. The prices are used to reserve cost before each call and
+are sent as the maximum accepted price.
+
 ## Provider enablement
 
 The names `OPENROUTER_API_KEY`, `TREG_TOKEN`, and `TAVILY_API_KEY` are canonical. The former `OPENROUTER_KEY` name is not an alias. A stored key alone does not enable a network call.
@@ -30,6 +86,7 @@ The names `OPENROUTER_API_KEY`, `TREG_TOKEN`, and `TAVILY_API_KEY` are canonical
 | Selection | Configuration requirements |
 |---|---|
 | `MODEL_PROVIDER=openrouter` | `ENABLE_EXTERNAL_CALLS=true`, `OPENROUTER_QUALIFIED=true`, nonblank `OPENROUTER_API_KEY` |
+| `MODEL_PROVIDER=codex`, `claude` or `agent` | `ENABLE_EXTERNAL_CALLS=true` and `AUTH_MODE=local`; Codex or Claude Code signed in |
 | `RESEARCH_PROVIDER=treg` | `ENABLE_EXTERNAL_CALLS=true`, `TREG_QUALIFIED=true`, `TREG_TOKEN`, and `TREG_ORG` where the qualified token requires it |
 | `RESEARCH_PROVIDER=tinyfish` | `ENABLE_EXTERNAL_CALLS=true`, `TINYFISH_API_KEY` and `TINYFISH_FREE_QUALIFIED=true` after confirming that Search and Fetch are free for that key |
 | `RESEARCH_PROVIDER=tavily` | The adapter remains available for qualification. The worker refuses to dispatch it until it has a qualified billing contract. |
@@ -61,11 +118,13 @@ The example hostname is illustrative. Use your owned deployment host. Same-origi
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `MAX_RUN_SECONDS` | 600 | Deadline from acceptance, including queue/retry time |
+| `MAX_RUN_SECONDS` | 1800 | Deadline from acceptance, including queue/retry time |
 | `MAX_MODEL_CALLS` | 32 | Total model attempts, not only successful calls |
 | `MAX_REVIEW_ROUNDS` | 2 | Maximum correction batches after initial draft |
 | `MODEL_MAX_CONCURRENCY` | 3 | Process execution bound; not a shared RPM/TPM quota |
-| `PROVIDER_RPM` / `PROVIDER_TPM` | 1 / 16000 | Conservative admission defaults to replace only with qualified capacity |
+| `PROVIDER_RPM` / `PROVIDER_TPM` | 15 / 400000 | Shared requests and tokens per minute. A full minute is waited out, not counted as a failure |
+| `MODEL_TIMEOUT_SECONDS` | 100 | Longest wait for one model answer. On free models, a stalled one is then moved behind your fallbacks |
+| `MODEL_MAX_INPUT_TOKENS` / `MODEL_MAX_OUTPUT_TOKENS` | 24000 / 8192 | Bounds for one model request |
 | `MAX_EVIDENCE_TOKENS` | 12000 | Estimated total excerpt-text budget; oversized excerpts are omitted with a research limitation |
 | `MAX_RESEARCH_CALLS` | 12 | Research requests per run, including retries |
 | `RESEARCH_PROVIDER_RPM` | 12 | Shared rolling 60-second research request ceiling |
@@ -105,8 +164,24 @@ Startup errors identify the setting or incompatible policy without displaying cr
 
 The implementation follows the [official Pydantic models](https://docs.pydantic.dev/latest/concepts/models/), [validators](https://docs.pydantic.dev/latest/concepts/validators/) and [settings](https://docs.pydantic.dev/latest/concepts/pydantic_settings/) interfaces. Keep your executed checks with your local operating records; configuration examples alone do not verify infrastructure or providers.
 
-## Topic discovery
+## News radar
 
-`TOPIC_DISCOVERY=fixture` is the default and uses no network. For on-demand publisher-feed ideas, set `TOPIC_DISCOVERY=public_feeds` and `ENABLE_EXTERNAL_CALLS=true`, then restart the native API. This requires no API key or hosting change. The supplied Compose profile fixes external calls to false for its fixture demonstration; enabling live feeds there requires an explicit API-service environment override as well. Model and research-provider settings remain independent. The four fixed HTTPS feeds use bounded responses, a ten-second per-feed timeout, no redirects or automatic retries, and a persisted five-minute refresh cooldown. No refresh runs on a schedule.
+| Setting | Default | Meaning |
+|---|---|---|
+| `NEWS_RADAR` | `fixture` | `off`, `fixture` (two synthetic stories) or `live` |
+| `RADAR_DAILY_SEARCHES` | 240 | TinyFish searches per UTC day for X, LinkedIn, news and Anthropic. Feeds are not counted |
 
-Publication drafts have a separate 128 KiB JSON envelope so escaped Unicode and emoji threads fit without increasing the writing-brief limit. LinkedIn drafts are bounded to 3,000 conservative UTF-16 units; each of at most five X posts must pass the versioned weighted 280-character check. Saved article edits retain their separate 1.25 MiB envelope and 200,000-character content limit.
+`NEWS_RADAR=live` needs `ENABLE_EXTERNAL_CALLS=true`. The feeds need no API key.
+Searches also need `TINYFISH_API_KEY` and `TINYFISH_FREE_QUALIFIED=true`; without
+them the radar runs on feeds alone and says so. `LIVE_MODE=true` sets all of this.
+
+The worker checks each source on its own schedule, between 10 minutes and an
+hour. Sources are fixed HTTPS addresses in `src/fieldnote/radar/sources.py`.
+Requests use conditional headers, a 20-second timeout, a 6 MiB limit and no
+redirects. A failing source backs off up to six hours without affecting the
+others. Items are deleted 30 days after they were last seen, except saved ones.
+See [providers](providers.md#news-radar-sources) for why these sources were chosen.
+
+## Limits for publishing
+
+Publication drafts have a separate 128 KiB JSON envelope so escaped Unicode and emoji threads fit without increasing the writing-brief limit. LinkedIn drafts are bounded to 3,000 conservative UTF-16 units; each of at most six X posts must pass the versioned weighted 280-character check. Saved article edits retain their separate 1.25 MiB envelope and 200,000-character content limit.

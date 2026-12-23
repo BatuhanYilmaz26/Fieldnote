@@ -22,8 +22,35 @@ def main():
     demo = commands.add_parser("demo", help="Write a synthetic transient fixture draft without a database")
     demo.add_argument("--topic", default="A practical guide to building a writing habit")
     demo.add_argument("--output", type=Path, default=Path(".local/demo.md"))
+    start = commands.add_parser("start", help="Start everything on this computer and open the workspace")
+    start.add_argument("--writer", choices=["codex", "claude", "agent", "openrouter", "fixture"], help="Use this writer instead of MODEL_PROVIDER")
+    start.add_argument("--no-browser", action="store_true", help="Do not open the browser")
+    start.add_argument("--no-docker", action="store_true", help="Use a database that is already running")
+    login = commands.add_parser("login", help="Sign in to a writer with your subscription")
+    login.add_argument("writer", choices=["codex", "claude"])
+    posts = commands.add_parser("posts", help="Write posts from today's top stories")
+    posts.add_argument("--count", type=int, default=3, choices=range(1, 11), metavar="1-10")
+    posts.add_argument("--article", action="store_true", help="Write a Medium article with posts about it")
+    posts.add_argument("--url", action="append", help="Write about this page instead of a radar story; repeat for up to four sources")
+    posts.add_argument("--topic", help="What the page is about")
+    posts.add_argument("--angle", default="", help="The question or trade-off to focus on")
+    posts.add_argument("--take", default="", help="Your own opinion, in your words")
+    posts.add_argument("--no-wait", action="store_true", help="Return before the drafts are finished")
     args = parser.parse_args()
     try:
+        if args.command in {"start", "login", "posts"}:
+            from fieldnote import local
+
+            settings = local.load_settings(args.env_file or Path(".env"), model_provider=getattr(args, "writer", None) if args.command == "start" else None)
+            if args.command == "login":
+                raise SystemExit(local.login(args.writer, settings))
+            if args.command == "start":
+                configure_logging(settings)
+                local.start(settings, browser=not args.no_browser, database=not args.no_docker)
+            else:
+                run_async(local.write_posts(settings, count=args.count, article=args.article, urls=args.url or [], topic=args.topic,
+                                            angle=args.angle, take=args.take, wait=not args.no_wait))
+            return
         settings = (
             Settings(_env_file=args.env_file)  # type: ignore[call-arg]
             if args.env_file

@@ -136,15 +136,17 @@ async def test_exact_hash_review_never_transfers_to_a_newer_edit(api_client, acc
     assert old["assessment"]["review"]["reviewer"] == "test/reviewer"
 
 
-async def test_wrong_hash_is_never_published_or_retried(api_client, acceptance_database):
+async def test_a_hash_from_the_model_cannot_redirect_the_assessment(api_client, acceptance_database):
     client, app = api_client
     run, edit, _ = await saved_edit(client, app, acceptance_database)
     queued = (await enqueue_review(client, run, edit)).json()
     assert len(await review_with_mock(app, acceptance_database, wrong_hash=True)) == 1
     job = (await client.get(f"/api/v1/runs/{queued['id']}")).json()
-    assert job["state"] == "failed" and job["error_code"] == "review_revision_mismatch"
+    assert job["state"] == "succeeded"
     article = (await client.get(f"/api/v1/runs/{run['id']}/article")).json()
-    assert article["assessment"] is None and article["review_status"] == "unassessed"
+    # Identity comes from the queued revision; whatever the model claims is ignored.
+    assert article["assessment"]["revision_id"] == edit["id"]
+    assert article["assessment"]["content_hash"] == edit["content_hash"]
 
 
 @pytest.mark.parametrize("delete_parent", [False, True])

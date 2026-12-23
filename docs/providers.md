@@ -16,6 +16,36 @@ live adapter. `FixtureResearchGateway` accepts a local corpus of public-shaped
 URLs, titles and text. Its fixed retrieval time and hashes make replay tests
 reproducible. An empty corpus remains empty evidence.
 
+## Your own subscription
+
+`MODEL_PROVIDER=codex` and `claude` run the Codex or Claude Code program that is
+installed and signed in on your computer, once per writing step. The
+[setup guide](setup-and-operations.md#everyday-use-on-windows) shows how to start.
+
+- The program runs unmodified, in an empty temporary folder, with its tools turned
+  off. The prompt goes in through standard input and the answer must fit a JSON
+  schema.
+- It uses its own saved sign-in. API keys in your environment are not passed on, so
+  a step cannot become a paid API call.
+- Your plan's usage limits apply. When a limit is reached, the draft stops and says
+  so. Switch with `.\fieldnote start --writer claude` or wait.
+- It works only for you, on your computer: local authentication is required.
+- Prompts go to OpenAI or Anthropic under your plan's data settings.
+
+OpenAI documents [`codex exec`](https://developers.openai.com/codex/noninteractive)
+with a saved ChatGPT sign-in. Anthropic documents
+[`claude -p`](https://code.claude.com/docs/en/headless), and as of December 2026 its
+use on a plan counts toward the plan's normal limits. Check both before relying on them.
+
+**Google AI Pro is not connected.** Google ended personal sign-in for Gemini CLI in
+June 2026. Its answers about calling the Antigravity program from other software
+conflict, and one says that it can lead to suspension. You can still use Gemini or
+Antigravity yourself as the `agent` writer, or to make pictures.
+
+`MODEL_PROVIDER=agent` calls no program. It writes each step to a file for a coding
+agent you are working with. See
+[Ask an agent to write](user-guide.md#ask-an-agent-to-write).
+
 ## OpenRouter
 
 The model adapter sends structured, nonstreaming chat requests to
@@ -26,9 +56,13 @@ application model and its business validation.
 
 Free-only configuration accepts `openrouter/free` or explicitly configured
 `:free` model IDs. Requests also carry a zero maximum price for prompt,
-completion and per-request charges. It never substitutes a paid model. Requests require parameter
-support and deny provider data collection; no route satisfying that policy is a
-visible provider failure, not permission to weaken the policy. The requested
+completion and per-request charges. It never substitutes a paid model. Another
+host of the same model, or one of your `OPENROUTER_FALLBACK_MODELS`, may answer
+under the same limits. Requests require parameter support and deny provider data
+collection unless you set `PROVIDER_DATA_COLLECTION=allow`; no route satisfying
+that policy is a visible provider failure, not permission to weaken the policy.
+On 23 December 2026 three of the five free models tried had no host that accepts
+`deny`. The requested
 router and actual returned model remain separate metadata.
 
 Budgeted configuration requires explicit model/provider allowlists and a
@@ -58,8 +92,11 @@ not zero. Local cancellation does not prove remote processing or billing stopped
 ### When an AI response is rejected
 
 An HTTP success does not guarantee an acceptable article. Fieldnote checks
-the response envelope, JSON fields and application rules, including section
-budgets that must add up to the requested total. Invalid content is rejected.
+the response envelope, JSON fields and application rules. The model is asked only
+for writing and judgment. Section numbers, word budgets that add up, and revision
+hashes are filled in by the application, so a good text is not lost over
+arithmetic. A code fence or a sentence around the JSON is tolerated. Missing or
+empty text is rejected.
 
 The local call record retains available model/provider attribution, request ID,
 token counts and reported cost even when content validation fails. Its
@@ -70,8 +107,8 @@ generated text, field values or raw validation errors. They help investigate
 future failures; they cannot recover information discarded by an older version.
 
 A failed output can still consume quota or incur a reported charge. Missing
-usage or cost stays unknown. The configured schema-repair allowance remains
-bounded and each repair requires its own quota reservation. A reported charge
+usage or cost stays unknown. The repair goes to the next fallback model, if you configured one. The
+schema-repair allowance remains bounded and each repair requires its own quota reservation. A reported charge
 on a free-only route stops the run before any repair is attempted.
 On free-only routes, an explicit output-length cutoff with a reported zero
 charge can also use that repair allowance. The retry requests a more concise
@@ -119,6 +156,28 @@ Official references, consulted 25 October 2026:
 - [Account limits](https://openrouter.ai/docs/api_reference/limits)
 - [Pydantic validation errors](https://docs.pydantic.dev/latest/errors/errors/)
 - [HTTPX async client lifecycle](https://www.python-httpx.org/async/)
+
+## News radar sources
+
+The radar combines direct feeds with search:
+
+| Source | Used for | Cost |
+|---|---|---|
+| Publisher and research feeds, GitHub release feeds | Announcements at the source, checked every 10 to 60 minutes | Free, no key |
+| Hacker News and Hugging Face public APIs | What engineers discuss and use | Free, no key |
+| TinyFish Search | News sites, X and LinkedIn posts, and Anthropic, which has no feed | [Free within rate limits](https://www.tinyfish.ai/pricing) |
+
+Alternatives considered in December 2026:
+
+- **The X API** bills [per post read](https://docs.x.com/x-api/getting-started/pricing),
+  so watching a timeline all day has an open-ended cost.
+- **LinkedIn** has no public API for reading other people's posts.
+- **[Firecrawl Local](https://docs.firecrawl.dev/quickstarts/firecrawl-local)**
+  runs page extraction on your computer, but its search still goes to Firecrawl's
+  cloud. Finding news needs search and feeds, and TinyFish already covers
+  extraction, so it would add a service without adding a source.
+
+To add a feed, add one line to `SOURCES` in `src/fieldnote/radar/sources.py`.
 
 ## Treg
 

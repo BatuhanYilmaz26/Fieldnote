@@ -1,12 +1,12 @@
 name: fieldnote
 
-# Local, production-shaped Compose profile. It uses the explicit fixture
-# providers and loopback-only local authentication. Do not expose this profile
-# to an untrusted network. A hosted profile requires OIDC and qualified
-# providers, which are separate release gates.
+# Local Compose profile with loopback-only local authentication. Do not expose
+# it to an untrusted network. A hosted profile requires OIDC and is separate.
 #
-# Set POSTGRES_PASSWORD in an ignored .env file before starting. The database
-# is not published to the host; only the loopback reverse proxy is.
+# Copy .env.example to .env, set POSTGRES_PASSWORD, then run
+#   docker compose up -d --build
+# With nothing else set, the app uses synthetic providers and no external calls.
+# LIVE_MODE=true and your two API keys in .env turn on real drafts and news.
 
 x-app: &app
   build:
@@ -26,12 +26,12 @@ x-app-env: &app-env
   DEVELOPMENT_MODE: "true"
   AUTH_MODE: local
   ALLOWED_HOSTS: '["127.0.0.1","localhost"]'
-  MODEL_PROVIDER: fixture
-  RESEARCH_PROVIDER: fixture
-  ENABLE_EXTERNAL_CALLS: "false"
-  MODEL_POLICY: free_only
-  RUN_BUDGET_USD: "0"
-  USER_DAILY_BUDGET_USD: "0"
+
+# Provider, model, budget and radar settings come from the private .env file.
+# Values under "environment" win, so .env cannot loosen the local profile.
+x-user-settings: &user-settings
+  - path: .env
+    required: false
 
 services:
   db:
@@ -40,6 +40,9 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-fieldnote}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-fieldnote}
+    ports:
+      # Only this computer can connect. "fieldnote start" runs the app outside Docker.
+      - "127.0.0.1:${DATABASE_PORT:-55433}:5432"
     volumes:
       # PostgreSQL 18 images use a major-version subdirectory below this mount.
       - db-data:/var/lib/postgresql
@@ -78,6 +81,8 @@ services:
   api:
     <<: *app
     command: ["python", "-m", "fieldnote", "serve"]
+    restart: unless-stopped
+    env_file: *user-settings
     network_mode: "service:proxy"
     environment:
       <<: *app-env
@@ -98,6 +103,8 @@ services:
   worker:
     <<: *app
     command: ["python", "-m", "fieldnote", "worker"]
+    restart: unless-stopped
+    env_file: *user-settings
     environment:
       <<: *app-env
     depends_on:

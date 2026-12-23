@@ -34,9 +34,9 @@ async def test_rejected_plan_has_bounded_repairs_accounting_and_safe_api_error(
     assert created.status_code == 202
     run_id = created.json()["id"]
     invalid_plan = {
-        "title": "private generated article title", "target_words": 500, "tasks": [
-            {"id": "opening", "order": 1, "title": "Opening", "goal": "Begin", "target_words": 200},
-            {"id": "ending", "order": 2, "title": "Ending", "goal": "End", "target_words": 200},
+        # Lengths that do not add up are repaired in code; a single section is not a plan.
+        "title": "private generated article title", "tasks": [
+            {"title": "Opening", "goal": "Begin", "target_words": 200},
         ],
     }
     sent = []
@@ -83,15 +83,15 @@ async def test_rejected_plan_has_bounded_repairs_accounting_and_safe_api_error(
         assert call["status"] == "failed" and call["actual_tokens"] == 30
         assert call["actual_usd"] == (Decimal(cost) if cost is not None else None)
         assert call["billing_status"] == ("reconciled" if cost is not None else "unknown")
-        assert call["metadata"]["validation_kind"] == "semantics"
-        assert call["metadata"]["schema_name"] == "ContentPlan"
+        assert call["metadata"]["validation_kind"] == "schema"
+        assert call["metadata"]["schema_name"] == "PlanOutput"
         assert call["metadata"]["resolved_model"] == "vendor/returned-free-model"
         assert call["metadata"]["provider"] == "TestProvider"
         assert call["metadata"]["request_id"] == "gen-rejected"
         assert "private" not in json.dumps(call["metadata"])
     if expected_calls == 2:
         assert calls[1]["call_id"].endswith(":repair1")
-        assert "relationships between fields" in sent[1]["messages"][-1]["content"]
+        assert "did not match the required JSON schema" in sent[1]["messages"][-1]["content"]
     assert all("private" not in json.dumps(body) for body in sent)
 
 

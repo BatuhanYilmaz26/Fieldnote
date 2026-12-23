@@ -102,7 +102,7 @@ async def qualify_openrouter(
         "requested_model": model,
         "policy": {
             "free_only": True, "data_collection": "deny",
-            "require_parameters": True, "allow_fallbacks": False,
+            "require_parameters": True, "allow_fallbacks": True,
             "max_price": {"prompt": 0, "completion": 0, "request": 0},
         },
         "scope": "One synthetic strict-schema probe; not article quality or release acceptance.",

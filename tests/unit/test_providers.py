@@ -39,7 +39,7 @@ def completion(**changes):
 
 
 @pytest.mark.asyncio
-async def test_openrouter_uses_strict_schema_fixed_origin_and_no_hidden_fallback():
+async def test_openrouter_uses_strict_schema_fixed_origin_and_only_free_hosts():
     calls = []
 
     def respond(request):
@@ -59,7 +59,7 @@ async def test_openrouter_uses_strict_schema_fixed_origin_and_no_hidden_fallback
     assert body["provider"] == {
         "require_parameters": True,
         "data_collection": "deny",
-        "allow_fallbacks": False,
+        "allow_fallbacks": True,
         "max_price": {"prompt": 0, "completion": 0, "request": 0},
     }
     assert body["response_format"]["json_schema"]["strict"] is True
@@ -448,3 +448,57 @@ async def test_treg_rejects_paid_charge_unknown_billing_and_unsafe_urls():
             await gateway.search("query")
         with pytest.raises(ValueError):
             await gateway.extract("http://127.0.0.1/private")
+
+
+@pytest.mark.asyncio
+async def test_a_stalled_free_model_moves_behind_its_fallbacks():
+    asked = []
+
+    async def respond(request):
+        body = json.loads(request.content)
+        asked.append((body["model"], body.get("models")))
+        if len(asked) == 1:
+            raise httpx.ReadTimeout("synthetic stall")
+        return httpx.Response(200, json=completion())
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        gateway = OpenRouterGateway(client, "test-key", model="v/a:free", fallback_models=("v/b:free",))
+        with pytest.raises(ProviderError, match="provider_timeout"):
+            await gateway.generate(Answer, [{"role": "user", "content": "Write"}], "call")
+        result = await gateway.generate(Answer, [{"role": "user", "content": "Write"}], "call")
+    assert asked == [("v/a:free", ["v/b:free"]), ("v/b:free", ["v/a:free"])] and result.requested_model == "v/b:free"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("options,expected", [
+    ({"reasoning_max_tokens": 1500}, {"max_tokens": 1500, "exclude": True}),
+    ({"reasoning_max_tokens": 1500, "reasoning_effort": "low"}, {"effort": "low", "exclude": True}),
+    ({}, None),
+])
+async def test_reasoning_is_capped_by_tokens_unless_an_effort_is_set(options, expected):
+    bodies = []
+
+    def respond(request):
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json=completion())
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        await OpenRouterGateway(client, "test-key", **options).generate(Answer, [{"role": "user", "content": "Write"}], "run:plan")
+    assert bodies[0].get("reasoning") == expected
+
+
+@pytest.mark.asyncio
+async def test_invalid_output_sends_the_repair_to_the_next_model():
+    asked = []
+
+    def respond(request):
+        asked.append(json.loads(request.content)["model"])
+        return httpx.Response(200, json=completion(choices=[{"message": {"content": "{}"}, "finish_reason": "stop"}]))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        gateway = OpenRouterGateway(client, "test-key", "vendor/a:free", fallback_models=("vendor/b:free",),
+                                    allowed_models=("vendor/a:free", "vendor/b:free"))
+        for identity in ("plan", "plan:repair1"):
+            with pytest.raises(ProviderError, match="provider_schema_invalid"):
+                await gateway.generate(Answer, [{"role": "user", "content": "Write"}], identity)
+    assert asked == ["vendor/a:free", "vendor/b:free"]

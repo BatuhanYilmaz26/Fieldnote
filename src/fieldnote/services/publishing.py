@@ -19,6 +19,8 @@ from fieldnote.domain.models import markdown_hash
 from fieldnote.domain.publishing import PublicationRequest
 from fieldnote.services.discovery import article_discovery, plain_inline
 from fieldnote.services.markdown import markdown_html
+from fieldnote.services.posting_guide import build_guide
+from fieldnote.services.social import parse_social, posting_notes, split_for_x
 from fieldnote.services.technical import source_kind
 
 DISCLOSURES = {
@@ -78,6 +80,42 @@ def article_body(markdown: str) -> str:
         elif not in_code and re.match(r"^ {0,3}#\s+", line):
             return "".join(lines[:index] + lines[index + 1:]).strip()
     return markdown.strip()
+
+
+def _cells(line: str) -> list[str]:
+    return [cell.replace("\\|", "|").strip() for cell in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
+
+
+def medium_story(markdown: str) -> str:
+    """Medium has no tables: write each row as a list item. Reference dates lose their time."""
+    result: list[str] = []
+    lines = markdown.splitlines()
+    index, in_code = 0, False
+    while index < len(lines):
+        line = lines[index]
+        if line.lstrip().startswith("```"):
+            in_code = not in_code
+        divider = lines[index + 1] if index + 1 < len(lines) else ""
+        if in_code or not line.lstrip().startswith("|") or not re.fullmatch(r"\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*", divider):
+            result.append(line if in_code else re.sub(r"(\d{4}-\d{2}-\d{2})T[\d:.]+(?:Z|[+-]\d{2}:\d{2})", r"\1", line))
+            index += 1
+            continue
+        heads = _cells(line)
+        index += 2
+        if len(heads) == 2:
+            result += [f"*{heads[0]}: {heads[1]}*", ""]
+        while index < len(lines) and lines[index].lstrip().startswith("|"):
+            cells = _cells(lines[index])
+            rest = cells[1:] if len(heads) == 2 else [f"{head}: {cell}" for head, cell in zip(heads[1:], cells[1:], strict=False)]
+            result.append(f"- **{cells[0]}**: " + "; ".join(rest) if len(heads) == 2 else f"- **{cells[0]}**. " + "; ".join(rest))
+            index += 1
+    return "\n".join(result) + "\n"
+
+
+def _most_cited(raw: str, references: list[dict]) -> list[dict]:
+    """The two sources a text leans on most, to credit in a comment."""
+    counts = {item["id"]: len(re.findall(rf"\[@{re.escape(str(item['id']))}\]", raw)) for item in references}
+    return sorted((item for item in references if counts[item["id"]]), key=lambda item: -counts[item["id"]])[:2] or references[:1]
 
 
 def _paragraphs(raw: str) -> list[str]:
@@ -154,8 +192,15 @@ def build_publication(article: dict, request: PublicationRequest, brief: dict) -
         reference["event_at"] = None
     link = request.canonical_url or (references[0]["url"] if references else "")
     paragraphs = _paragraphs(raw)
-    linkedin = request.linkedin_text if request.linkedin_text is not None else _extract_linkedin(paragraphs, title_text, link)
-    posts = list(request.x_posts) if request.x_posts is not None else _extract_x(paragraphs, title_text, link, request.thread_length)
+    social_only = brief.get("format") == "social"
+    native = parse_social(raw if social_only else citation_map.get("social_drafts") or "")
+    native_posts = [part for post in (
+        [native["x_post"]] if request.thread_length == 1 and native["x_post"] else native["x_thread"] or [native["x_post"]]
+    ) if post for part in split_for_x(post)][:6]
+    linkedin = request.linkedin_text if request.linkedin_text is not None else (
+        native["linkedin"] or _extract_linkedin(paragraphs, title_text, link))
+    posts = list(request.x_posts) if request.x_posts is not None else (
+        native_posts or _extract_x(paragraphs, title_text, link, request.thread_length))
     counts = [x_count(post) for post in posts]
     destinations = brief.get("destinations", ["medium", "linkedin", "x"])
     if ("linkedin" in destinations and linkedin_count(linkedin) > 3000) or ("x" in destinations and any(not count["valid"] for count in counts)):
@@ -165,18 +210,21 @@ def build_publication(article: dict, request: PublicationRequest, brief: dict) -
     medium = disclosure + "\n\n" + article["markdown"]
     medium_body = disclosure + "\n\n" + article_body(article["markdown"])
     warnings = [
-        "Review social extracts for missing caveats and context; length validation is not factual approval.",
-        "Medium requires disclosure for generated text. AI-generated writing cannot be paywalled in its Partner Program.",
+        "Review the social posts for missing caveats and context; length validation is not factual approval.",
     ]
+    if "medium" in destinations:
+        warnings.append("Medium requires disclosure for generated text. AI-generated writing cannot be paywalled in its Partner Program.")
     if synthetic:
         warnings.append("Synthetic fixture material is not ready for publication.")
     assessment = article.get("assessment")
     status = assessment["review_status"] if assessment else article.get("review_status", "unassessed")
     if status != "approved":
         warnings.append("The exact article revision has not passed editorial assessment.")
-    if not 120 <= len(linkedin.split()) <= 200:
-        warnings.append("LinkedIn is outside the suggested 120–200 word range; adjust it without adding unsupported facts.")
-    if request.thread_length > 1 and len(posts) != request.thread_length:
+    if not 80 <= len(linkedin.split()) <= 250:
+        warnings.append("LinkedIn is outside the suggested 80 to 250 word range; adjust it without adding unsupported facts.")
+    if not social_only and native["linkedin"] and article.get("author_type") == "human":
+        warnings.append("The social posts were written before your latest edit. Check that they still match the article.")
+    if not native_posts and request.thread_length > 1 and len(posts) != request.thread_length:
         warnings.append("There were too few short source sentences for the requested thread; edit the post list yourself.")
     checklist = {key: getattr(request, key) for key in ("facts_checked", "voice_checked", "language_checked", "variants_checked", "disclosure_checked")}
     return {
@@ -195,8 +243,34 @@ def build_publication(article: dict, request: PublicationRequest, brief: dict) -
         "article_review_status": status, "synthetic": synthetic,
         "assessment_review_id": assessment.get("review_run_id") if assessment else None,
         "ready": all(checklist.values()) and status == "approved" and not synthetic,
-        "method": "extractive-v2; author-edited variants require independent review",
+        "method": ("native-v1" if native["linkedin"] or native_posts else "extractive-v2") + "; author-edited variants require independent review",
         "policy_url": MEDIUM_POLICY,
+    }
+
+
+def finished_posts(article: dict, brief: dict, saved: dict | None) -> dict:
+    """What the author copies: saved edits first, otherwise the texts in the current revision."""
+    package = saved or build_publication(article, PublicationRequest(content_hash=article["content_hash"]), brief)
+    citation_map = article.get("citation_map", {})
+    text = (citation_map.get("editable_markdown", article["markdown"]) if brief.get("format") == "social"
+            else citation_map.get("social_drafts") or "")
+    native = parse_social(text)
+    posts = package["x_posts"]
+    single, thread = native["x_post"], [part for post in native["x_thread"] for part in split_for_x(post)][:6]
+    if posts not in ([single], thread):  # The author edited the X text, or the draft has none of its own.
+        single, thread = (posts[0], []) if len(posts) == 1 else ("", posts)
+    variants = {"linkedin": package["linkedin_text"], "x_post": single, "x_thread": thread}
+    raw = citation_map.get("editable_markdown", article["markdown"])
+    guide = build_guide(package, variants, posting_notes(text), credits=_most_cited(raw, package["references"]))
+    story = medium_story(package["disclosure"] + "\n\n" + article_body(article["markdown"]))
+    for platform in guide["platforms"].values():
+        for variant in platform["variants"]:
+            variant["counts"] = [x_count(post)["weighted_length"] if variant["id"] != "post" else linkedin_count(post) for post in variant["posts"]]
+    return {
+        "revision_id": article["id"], "content_hash": article["content_hash"], "title": package["title"],
+        "review_status": package["article_review_status"], "synthetic": package["synthetic"], "references": package["references"],
+        "issues": [issue["explanation"] for issue in (article.get("assessment") or article).get("issues", []) if issue.get("explanation")][:12],
+        "medium_html": markdown_html(story), "medium_text": plain_markdown(story), **guide,
     }
 
 

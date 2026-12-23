@@ -30,6 +30,27 @@ def _field(source: Any, name: str) -> Any:
     return source.get(name) if isinstance(source, Mapping) else getattr(source, name, None)
 
 
+def normalize_markers(text: str, source_of: Mapping[str, str]) -> str:
+    """Repair harmless marker variants a model writes; unknown IDs still fail.
+
+    Grouped markers become separate ones, a marker that names a supplied
+    excerpt is pointed at that excerpt's source, and a known ID in brackets
+    gets its missing @.
+    """
+    known = {*source_of, *source_of.values()}
+    text = re.sub(
+        r"(?<!!)\[([\w.:-]+(?:\s*[,;]\s*@?[\w.:-]+)*)\](?!\()",
+        lambda match: f"[@{match[1]}]"
+        if all(item.strip().lstrip("@") in known for item in re.split(r"[,;]", match[1])) else match[0],
+        text,
+    )
+    text = re.sub(
+        r"\[(@[\w.:-]+(?:\s*[,;]\s*@?[\w.:-]+)+)\]",
+        lambda match: "".join(f"[@{item.strip().lstrip('@')}]" for item in re.split(r"[,;]", match[1])), text,
+    )
+    return _CITATION.sub(lambda match: f"[@{source_of.get(match[1], match[1])}]", text)
+
+
 def validate_citations(
     markdown: str,
     sources: Mapping[str, Any],

@@ -71,6 +71,19 @@ class TinyFishResearchGateway:
         payload = await self._request("GET", _SEARCH, params=params, limit=512_000)
         return normalize_search(payload, max_results, "tinyfish", 0)
 
+    async def search_recent(
+        self, query: str, *, news: bool = False, include_domains: str = "", recency_minutes: int = 1440,
+    ) -> list[dict[str, Any]]:
+        """Return raw, dated result rows for the news radar, not run evidence."""
+        params = {"query": query, "domain_type": "news" if news else "web", "recency_minutes": str(recency_minutes)}
+        if include_domains:
+            params["include_domains"] = include_domains
+        payload = await self._request("GET", _SEARCH, params=params, limit=512_000)
+        rows = payload.get("results") if isinstance(payload, dict) else None
+        if not isinstance(rows, list):
+            raise ProviderError("research_invalid_response", research_cost_micro=0)
+        return [row for row in rows if isinstance(row, dict)][:20]
+
     async def extract_many(self, urls: tuple[str, ...], *, previous: dict[str, Any] | None = None) -> ResearchResults:
         if not 1 <= len(urls) <= self.batch_size:
             raise ValueError("TinyFish extraction exceeds the batch limit")

@@ -15,6 +15,7 @@ from fieldnote.settings import Settings
 from fieldnote.storage import Repository
 from fieldnote.storage.pool import database_pool
 from fieldnote.worker.runner import (
+    AccountedGateway,
     ProviderRuntime,
     process_claim,
     serve_worker,
@@ -95,7 +96,7 @@ async def test_worker_retries_a_transient_plan_failure_then_finishes(
         model=FlakyGateway(
             inner,
             "plan",
-            ProviderError("provider_rate_limited", retryable=True, retry_after=0),
+            ProviderError("provider_connection_failed", retryable=True, retry_after=0),
         )
     )
     async with database_pool(acceptance_database, migrations_directory=MIGRATIONS) as pool:
@@ -108,7 +109,7 @@ async def test_worker_retries_a_transient_plan_failure_then_finishes(
         await process_claim(repository, first, settings, runtime)
         waiting = await repository.get_run(settings.local_owner_id, run["id"])
         assert waiting["state"] == "retry_wait"
-        assert waiting["error_code"] == "provider_rate_limited"
+        assert waiting["error_code"] == "provider_connection_failed"
         await asyncio.sleep(0.7)
         assert await repository.activate_due_retries() == 1
         second = await repository.claim_job("retry-worker")
@@ -125,6 +126,28 @@ async def test_worker_retries_a_transient_plan_failure_then_finishes(
         assert events[-1]["event_type"] == "completed"
         revisions = await repository.list_revisions(settings.local_owner_id, run["id"])
         assert len(revisions) == 1 and revisions[0]["id"] == article["id"]
+
+
+@pytest.mark.parametrize(("error", "in_place"), [
+    (ProviderError("provider_rate_limited", retryable=True, retry_after=0), True),
+    (ProviderError("provider_timeout", retryable=True, outcome_unknown=True), True),
+    (ProviderError("provider_rate_limited", retryable=True, retry_after=120), False),
+])
+async def test_brief_provider_trouble_is_ridden_out_but_a_long_pause_is_respected(
+    acceptance_database: str, monkeypatch, error: ProviderError, in_place: bool,
+) -> None:
+    monkeypatch.setattr(AccountedGateway, "busy_wait_seconds", 0.01)
+    settings = Settings(_env_file=None, database_url=acceptance_database, max_job_attempts=3)
+    request = CreateRunRequest.model_validate(brief())
+    runtime = ProviderRuntime(model=FlakyGateway(make_fixture_dependencies(request).model, "plan", error))
+    async with database_pool(acceptance_database, migrations_directory=MIGRATIONS) as pool:
+        repository = Repository(pool, acceptance_database, max_run_seconds=600)
+        run = await repository.create_run(settings.local_owner_id, request.model_dump(mode="json"), "patient-run")
+        claim = await repository.claim_job("patient-worker")
+        assert claim is not None
+        await process_claim(repository, claim, settings, runtime)
+        saved = await repository.get_run(settings.local_owner_id, run["id"])
+        assert saved["state"] == ("needs_review" if in_place else "retry_wait")
 
 
 async def test_worker_retains_a_partial_artifact_when_review_fails(
@@ -200,7 +223,6 @@ async def test_worker_drains_an_active_claim_into_a_retry(
         job_lease_seconds=3,
         worker_drain_seconds=2,
         scheduler_poll_seconds=0.1,
-        worker_poll_seconds=0.1,
         max_job_attempts=3,
     )
     request = CreateRunRequest.model_validate(brief())
@@ -256,7 +278,6 @@ async def test_supervised_worker_once_claims_and_finishes_a_fixture_run(
         database_url=acceptance_database,
         max_user_nonterminal_runs=10,
         scheduler_poll_seconds=0.1,
-        worker_poll_seconds=0.1,
     )
     async with database_pool(acceptance_database, migrations_directory=MIGRATIONS) as pool:
         repository = Repository(pool, acceptance_database, max_run_seconds=600)

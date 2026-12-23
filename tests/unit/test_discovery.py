@@ -54,8 +54,9 @@ async def test_title_alternatives_share_the_existing_plan_call_and_reach_the_art
     deps.model._responses["plan"]["headline_options"] = options
     result = await build_graph(deps).compile().ainvoke(initial_state())
     assert result["plan"]["headline_options"] == options
-    assert result["model_calls"] == 4
-    assert deps.model.calls == ["plan", "section:section_1:0", "section:section_2:0", "review:0"]
+    # The fifth call writes the companion posts; no extra call is spent on titles.
+    assert result["model_calls"] == 5
+    assert deps.model.calls == ["plan", "section:section_1:0", "section:section_2:0", "review:0", "social:article"]
     artifact = _prepare_artifact(dict(result))
     assert artifact and artifact["citation_map"]["headline_options"] == options
 

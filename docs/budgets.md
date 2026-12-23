@@ -97,6 +97,12 @@ Treg rate limits with a known charge share their `Retry-After` cooldown across
 workers. A successful request that was already in flight leaves that cooldown
 in effect.
 
+Short trouble is handled inside the running job: a refusal such as "rate limited"
+is repeated up to three times when the provider asks for no more than 30 seconds.
+On the free-only policy a model that does not answer in time is also asked again,
+with the next fallback model first. On a paid policy it is not, because the first
+request may already be billed. Every try reserves its own quota.
+
 Long waits belong in the durable `retry_wait` scheduler state, not a sleeping
 HTTP handler or occupied worker slot. Three consecutive transient failures
 initially open the shared provider circuit for 30 seconds. Duplicate accounting

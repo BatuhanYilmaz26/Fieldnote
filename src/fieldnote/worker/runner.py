@@ -18,6 +18,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -26,8 +27,9 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
-from fieldnote.domain import CreateRunRequest, EditorialReview
+from fieldnote.domain import CreateRunRequest
 from fieldnote.domain.languages import language_profile
+from fieldnote.domain.outputs import ReviewOutput
 from fieldnote.domain.research import needs_fresh_sources
 from fieldnote.graph import (
     GraphDependencies,
@@ -37,13 +39,16 @@ from fieldnote.graph import (
     initial_state,
     make_fixture_dependencies,
 )
-from fieldnote.providers.base import ModelGateway, ProviderError
+from fieldnote.providers.base import DispatchAdmissionError, ModelGateway, ProviderError
 from fieldnote.providers.fixture import FixtureGateway, FixtureResearchGateway
 from fieldnote.providers.openrouter import OpenRouterGateway
+from fieldnote.providers.subscription import AgentGateway, SubscriptionGateway, find_program
 from fieldnote.providers.tavily import TavilyResearchGateway
 from fieldnote.providers.tinyfish import TinyFishResearchGateway
 from fieldnote.providers.treg import TregResearchGateway
-from fieldnote.services.budgets import BudgetService, retry_decision
+from fieldnote.radar.poller import run_radar
+from fieldnote.radar.store import RadarStore
+from fieldnote.services.budgets import BudgetService, reserve_when_ready, retry_decision
 from fieldnote.services.citations import CitationError, render_citations
 from fieldnote.services.research_accounting import AccountedResearch, ResearchDispatchError
 from fieldnote.services.revision_review import normalize_review, review_input
@@ -54,6 +59,7 @@ from fieldnote.storage.repository import Claim, Repository, StorageError
 logger = logging.getLogger("fieldnote.worker")
 _SAFE_CODE = re.compile(r"^[a-z][a-z0-9_]{1,80}$")
 _MILLION = Decimal(1_000_000)
+_BUSY_RETRIES = 3
 
 
 def estimate_input_tokens(messages: list[dict[str, str]]) -> int:
@@ -94,6 +100,8 @@ def _deadline(claim: Claim) -> datetime:
 class AccountedGateway:
     """The single owner of durable reservation, repair and accounting."""
 
+    busy_wait_seconds = 5.0
+
     def __init__(
         self,
         gateway: ModelGateway,
@@ -114,12 +122,15 @@ class AccountedGateway:
         ) / _MILLION
 
     async def _reserve(self, identity: str, total_tokens: int, amount: Decimal):
-        return await self.budget.reserve_call(
-            self.claim,
-            identity,
-            max_tokens=total_tokens,
-            estimated_cost_usd=amount,
-            fixture=self.fixture,
+        return await reserve_when_ready(
+            lambda: self.budget.reserve_call(
+                self.claim,
+                identity,
+                max_tokens=total_tokens,
+                estimated_cost_usd=amount,
+                fixture=self.fixture,
+            ),
+            _deadline(self.claim),
         )
 
     async def _dispatch(
@@ -214,6 +225,28 @@ class AccountedGateway:
             raise ProviderError("provider_cost_overrun")
         return result
 
+    async def _dispatch_patiently(self, schema, messages: list[dict[str, str]], call_identity: str, identity: str, max_tokens: int):
+        """Ride out a busy provider before giving the job back to the scheduler.
+
+        Shared free models are often rate limited for a few seconds. A refusal is
+        repeated here unless the provider asks for a longer pause. An unknown
+        outcome may already be billed, so silence is repeated only when it is free.
+        Every try has its own reservation and counts against the call limits.
+        """
+        for retry in range(_BUSY_RETRIES + 1):
+            suffix = f":busy{retry}" if retry else ""
+            try:
+                return await self._dispatch(schema, messages, call_identity, identity + suffix, max_tokens)
+            except ProviderError as exc:
+                busy = exc.code in {"provider_rate_limited", "provider_unavailable"} and exc.retryable and not exc.outcome_unknown
+                stalled = exc.code == "provider_timeout" and self.settings.model_policy == "free_only"
+                wait = 0.0 if stalled else max(exc.retry_after or 0.0, self.busy_wait_seconds * 2 ** retry)
+                remaining = (_deadline(self.claim) - datetime.now(UTC)).total_seconds()
+                if not (busy or stalled) or wait > 30 or isinstance(exc, DispatchAdmissionError) or retry == _BUSY_RETRIES or wait >= remaining:
+                    raise
+            await asyncio.sleep(wait)
+        raise AssertionError("unreachable")
+
     async def generate(
         self,
         schema,
@@ -225,7 +258,7 @@ class AccountedGateway:
         del kwargs
         identity = f"attempt:{self.claim.generation}:{call_identity}"
         try:
-            return await self._dispatch(schema, messages, call_identity, identity, max_tokens)
+            return await self._dispatch_patiently(schema, messages, call_identity, identity, max_tokens)
         except ProviderError as exc:
             repair_truncated = (
                 exc.output_truncated and self.settings.model_policy == "free_only"
@@ -241,8 +274,7 @@ class AccountedGateway:
                 "Keep phrasing concise while meeting the original content and schema requirements."
                 if repair_truncated else
                 "The previous response did not match the required JSON schema. "
-                "Recheck the original instructions, including relationships between fields "
-                "such as exact totals and contiguous task order. "
+                "Recheck the original instructions and every required field. "
                 "Return only one JSON object matching that schema. Do not add "
                 "commentary, links, tools or markdown fences."
             )
@@ -250,7 +282,7 @@ class AccountedGateway:
                 *messages,
                 {"role": "user", "content": instruction},
             ]
-            return await self._dispatch(
+            return await self._dispatch_patiently(
                 schema,
                 repair_messages,
                 f"{call_identity}:repair1",
@@ -294,6 +326,24 @@ async def provider_runtime(settings: Settings):
                 settings.model_policy,
                 allowed_models=settings.model_allowlist,
                 allowed_providers=settings.openrouter_provider_allowlist,
+                fallback_models=settings.openrouter_fallback_models,
+                data_collection=settings.provider_data_collection,
+                require_parameters=settings.provider_require_parameters,
+                temperature=settings.openrouter_temperature,
+                reasoning_effort=settings.openrouter_reasoning_effort,
+                reasoning_max_tokens=settings.openrouter_reasoning_max_tokens,
+                max_price=(settings.openrouter_input_price_per_million, settings.openrouter_output_price_per_million)
+                if settings.model_policy == "budgeted" else None,
+                timeout=settings.model_timeout_seconds,
+            )
+        elif settings.model_provider == "agent":
+            runtime.model = AgentGateway(Path(settings.writer_handoff_folder).resolve(), timeout=settings.model_timeout_seconds)
+        elif settings.model_provider in ("codex", "claude"):
+            program = find_program(settings.model_provider, settings.writer_program)
+            if program is None:
+                raise RuntimeError(f"The {settings.model_provider} program was not found. Install it, or set WRITER_PROGRAM to its full path.")
+            runtime.model = SubscriptionGateway(
+                settings.model_provider, program, model=settings.writer_model, effort=settings.writer_effort,
                 timeout=settings.model_timeout_seconds,
             )
         if settings.research_provider == "treg":
@@ -332,6 +382,10 @@ def _safe_message(code: str) -> str:
         return "The assessment did not match the saved revision's review contract. Your text is unchanged and no assessment was applied."
     if code == "model_input_too_large":
         return "The draft and evidence exceed the configured model input limit. Shorten the content or review the model configuration before trying again."
+    if code == "subscription_limit_reached":
+        return "Your subscription's usage limit is reached. Wait until it resets, or choose another writer in .env, then start the draft again."
+    if code == "subscription_signed_out":
+        return "The writer program is not signed in. Sign in to it once in a terminal, then start the draft again."
     if code == "provider_capability_unavailable":
         return (
             "The configured AI model or writing capability is currently unavailable. "
@@ -403,6 +457,7 @@ def _prepare_artifact(
         "editable_markdown": raw,
         "research_limitations": values.get("research_limitations", []),
         "headline_options": values.get("plan", {}).get("headline_options", []),
+        "social_drafts": values.get("social", {}).get("markdown", ""),
     }
     return {
         "markdown": markdown,
@@ -420,6 +475,7 @@ def _dependencies(
     budget: BudgetService,
     hooks: GraphHooks,
     model_calls: int,
+    voice: dict[str, Any] | None = None,
 ) -> GraphDependencies:
     base = make_fixture_dependencies(
         request,
@@ -465,6 +521,7 @@ def _dependencies(
         max_extracted_pages=settings.max_extracted_pages,
         max_evidence_tokens=settings.max_evidence_tokens,
         max_input_bytes=settings.model_max_input_tokens * 3,
+        voice=voice,
     )
 
 
@@ -577,8 +634,7 @@ async def execute_claim(
             subject = await repository.review_subject(claim)
             messages, issues, claims = review_input(subject)
             gateway = runtime.model or FixtureGateway({"revision-review": {
-                "approved": False, "assessed_revision": 0,
-                "assessed_hash": subject["article"]["content_hash"], "issues": [],
+                "approved": False, "issues": [],
             }})
             accounted = AccountedGateway(gateway, budget, claim, settings)
             remaining = (_deadline(claim) - datetime.now(UTC)).total_seconds()
@@ -587,7 +643,7 @@ async def execute_claim(
             try:
                 async with asyncio.timeout(remaining):
                     result = await accounted.generate(
-                        EditorialReview, messages, "revision-review",
+                        ReviewOutput, messages, "revision-review",
                         max_tokens=settings.model_max_output_tokens,
                     )
                     review = normalize_review(result, subject, issues, fixture=settings.model_provider == "fixture")
@@ -603,6 +659,7 @@ async def execute_claim(
             budget,
             hooks,
             int(claim.run.get("model_call_count", 0)),
+            voice=await RadarStore(repository.pool).profile(claim.run["owner_id"]),
         )
         saver = AsyncPostgresSaver(
             claim.connection,
@@ -816,6 +873,7 @@ async def serve_worker(
 
         await repository.worker_heartbeat(worker_id)
         registry_task = asyncio.create_task(registry())
+        radar_task = None if once else asyncio.create_task(run_radar(pool, settings, stop))
         stop_task = asyncio.create_task(stop.wait())
         try:
             while not stop.is_set():
@@ -868,6 +926,10 @@ async def serve_worker(
             stop_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await stop_task
+            if radar_task is not None:
+                radar_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await radar_task
             registry_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await registry_task

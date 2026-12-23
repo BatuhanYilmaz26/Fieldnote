@@ -52,7 +52,7 @@ class ClaimAssessment:
             "score": self.score,
             "reason": self.reason,
             "assessor": "lexical-v1",
-            "assessor_version": "2",
+            "assessor_version": "3",
         }
 
 
@@ -88,7 +88,14 @@ def assess_claim(
     """Return supported/unsupported/conflicting with a bounded lexical score."""
     if not excerpts:
         return "unsupported", 0.0, "no_cited_excerpt"
-    if any("possible_numeric_conflict" in (_field(excerpt, "flags") or ()) for excerpt in excerpts):
+    numbers = set(_NUMBER.findall(claim_text))
+    for excerpt in excerpts:
+        if "possible_numeric_conflict" not in (_field(excerpt, "flags") or ()):
+            continue
+        # Evidence saved before disputed numbers were recorded disputes them all.
+        disputed = _field(excerpt, "disputed_numbers")
+        if not (numbers if disputed is None else numbers & set(disputed)):
+            continue
         return "conflicting", 0.0, "cited_excerpts_disagree"
     claim_tokens = _tokens(claim_text)
     if not claim_tokens:

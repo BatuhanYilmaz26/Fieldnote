@@ -112,28 +112,6 @@ class Repository:
             raise StorageError("not_found", "Run not found", 404)
         return row
 
-    async def topic_snapshot(self, owner: str, *, refresh: bool = False) -> tuple[dict | None, bool]:
-        """One refresh per owner per five minutes, serialized across replicas."""
-        async with self.pool.connection() as connection, connection.transaction():
-            if refresh:
-                row = await (await connection.execute(
-                    "INSERT INTO topic_discovery(owner_id) VALUES (%s) ON CONFLICT(owner_id) "
-                    "DO UPDATE SET started_at=clock_timestamp() "
-                    "WHERE topic_discovery.started_at<clock_timestamp()-interval '5 minutes' RETURNING owner_id",
-                    (owner,),
-                )).fetchone()
-                if row:
-                    return None, True
-            row = await (await connection.execute(
-                "SELECT snapshot FROM topic_discovery WHERE owner_id=%s", (owner,),
-            )).fetchone()
-            return row["snapshot"] if row else None, False
-
-    async def save_topic_snapshot(self, owner: str, snapshot: dict) -> None:
-        async with self.pool.connection() as connection:
-            await connection.execute("UPDATE topic_discovery SET snapshot=%s WHERE owner_id=%s",
-                                     (Jsonb(snapshot), owner))
-
     async def previous_briefs(self, owner: str) -> list[dict]:
         async with self.pool.connection() as connection:
             rows = await (await connection.execute(
@@ -141,6 +119,21 @@ class Repository:
                 "AND deleted_at IS NULL ORDER BY accepted_at DESC,id DESC LIMIT 200", (owner,),
             )).fetchall()
             return [row["request"] for row in rows]
+
+    async def finished_drafts(self, owner: str, limit: int = 12) -> list[dict]:
+        """Newest drafts with a saved text, and where each was already posted."""
+        async with self.pool.connection() as connection:
+            rows = await (await connection.execute(
+                "SELECT r.id,r.request,r.accepted_at,a.id AS revision_id,a.review_status,a.markdown,"
+                "(a.issues::text LIKE '%%synthetic_fixture%%' OR EXISTS (SELECT 1 FROM sources s WHERE s.run_id=r.id "
+                "AND s.source_data->>'provider' LIKE 'fixture%%')) AS synthetic,"
+                "coalesce((SELECT jsonb_agg(DISTINCT p.platform) FROM publications p JOIN publication_packages k "
+                "ON k.id=p.package_id WHERE k.run_id=r.id),'[]'::jsonb) AS posted "
+                "FROM runs r JOIN article_revisions a ON a.id=r.current_revision "
+                "WHERE r.owner_id=%s AND r.kind='generation' AND r.deleted_at IS NULL AND r.state IN ('succeeded','needs_review') "
+                "ORDER BY r.accepted_at DESC,r.id DESC LIMIT %s", (owner, limit),
+            )).fetchall()
+            return _public(rows)
 
     async def save_publication_package(
         self, owner: str, run_id: str, revision_id: str, content_hash: str,

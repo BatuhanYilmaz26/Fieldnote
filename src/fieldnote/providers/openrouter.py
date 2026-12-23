@@ -22,21 +22,30 @@ from fieldnote.providers.base import ModelResult, ModelT, ProviderError, Respons
 _ORIGIN = "https://openrouter.ai/api/v1"
 _MAX_RESPONSE_BYTES = 1_048_576
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_.:/-]{1,160}$")
+_UNSUPPORTED_KEYWORDS = frozenset({
+    "default", "minLength", "maxLength", "pattern", "minimum", "maximum",
+    "exclusiveMinimum", "exclusiveMaximum", "minItems", "maxItems", "uniqueItems", "format",
+})
 _SAFE_LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/() -]{0,159}$")
 
 
-def _strict_schema(value: Any) -> Any:
+def strict_schema(value: Any) -> Any:
     """Produce a strict-output transport schema without mutating the model.
 
     Every object disallows unknown keys; fields with application defaults are
-    requested explicitly. The original Pydantic model still validates values
-    and cross-field invariants after the provider returns JSON.
+    requested explicitly. Value bounds are left out because several providers
+    reject them in strict mode. The original Pydantic model still validates
+    values and cross-field invariants after the provider returns JSON.
     """
     if isinstance(value, list):
-        return [_strict_schema(item) for item in value]
+        return [strict_schema(item) for item in value]
     if not isinstance(value, dict):
         return value
-    result = {key: _strict_schema(item) for key, item in value.items() if key != "default"}
+    result = {
+        key: {name: strict_schema(field) for name, field in item.items()} if key in {"properties", "$defs"}
+        else strict_schema(item)
+        for key, item in value.items() if key not in _UNSUPPORTED_KEYWORDS
+    }
     if result.get("type") == "object" and isinstance(result.get("properties"), dict):
         result["additionalProperties"] = False
         result["required"] = list(result["properties"])
@@ -89,6 +98,19 @@ def _identity(value: Any, *, label: bool = False) -> str | None:
     return value if isinstance(value, str) and pattern.fullmatch(value) else None
 
 
+def json_object(content: str) -> str:
+    """Drop Markdown fences or a preamble around one JSON object.
+
+    Models without native structured output often add them. Anything that is not
+    valid JSON afterwards still fails schema validation.
+    """
+    text = content.strip()
+    if text.startswith("{"):
+        return text
+    start, end = text.find("{"), text.rfind("}")
+    return text[start:end + 1] if 0 <= start < end else text
+
+
 class OpenRouterGateway:
     """Use an injected reusable HTTPX client against the fixed official origin.
 
@@ -108,6 +130,13 @@ class OpenRouterGateway:
         base_url: str = _ORIGIN,
         allowed_models: tuple[str, ...] = (),
         allowed_providers: tuple[str, ...] = (),
+        fallback_models: tuple[str, ...] = (),
+        data_collection: Literal["allow", "deny"] = "deny",
+        require_parameters: bool = True,
+        temperature: float | None = None,
+        reasoning_effort: str | None = None,
+        reasoning_max_tokens: int | None = None,
+        max_price: tuple[Decimal, Decimal] | None = None,
         zero_data_retention: bool = False,
         timeout: float = 90.0,
     ) -> None:
@@ -123,6 +152,12 @@ class OpenRouterGateway:
             raise ValueError("Free-only policy rejects paid and unqualified model aliases")
         if policy == "budgeted" and (model not in allowed_models or not allowed_providers):
             raise ValueError("Budgeted calls require explicit model and provider allowlists")
+        if len(fallback_models) > 3 or any(not _SAFE_ID.fullmatch(item) for item in fallback_models):
+            raise ValueError("Configure at most three valid fallback models")
+        if policy == "free_only" and any(not item.endswith(":free") for item in fallback_models):
+            raise ValueError("Free-only policy rejects paid fallback models")
+        if policy == "budgeted" and any(item not in allowed_models for item in fallback_models):
+            raise ValueError("Budgeted fallback models must be allowlisted")
         if any(not _SAFE_ID.fullmatch(provider) for provider in allowed_providers):
             raise ValueError("Invalid provider identity")
         if not 0 < timeout <= 180:
@@ -134,6 +169,13 @@ class OpenRouterGateway:
         self.policy = policy
         self._providers = allowed_providers
         self._zdr = zero_data_retention
+        self._line = [model, *(item for item in fallback_models if item != model)]
+        self._data_collection = data_collection
+        self._require_parameters = require_parameters
+        self._temperature = temperature
+        self._reasoning_effort = reasoning_effort
+        self._reasoning_max_tokens = reasoning_max_tokens
+        self._max_price = max_price
 
     async def generate(
         self,
@@ -168,32 +210,47 @@ class OpenRouterGateway:
         ):
             raise ProviderError("budget_reservation_required")
         provider: dict[str, Any] = {
-            "require_parameters": True,
-            "data_collection": "deny",
-            "allow_fallbacks": False,
+            "require_parameters": self._require_parameters,
+            "data_collection": self._data_collection,
+            # Another host of an allowed model may answer. The price cap and the
+            # provider allowlist below still apply to every host.
+            "allow_fallbacks": True,
         }
         if self.policy == "free_only":
             provider["max_price"] = {"prompt": 0, "completion": 0, "request": 0}
+        elif self._max_price is not None:
+            provider["max_price"] = {"prompt": float(self._max_price[0]), "completion": float(self._max_price[1])}
         if self._providers:
             provider["only"] = list(self._providers)
         if self._zdr:
             provider["zdr"] = True
-        body = {
-            "model": self.model,
+        # A stalled model moves to the back of the line for later calls.
+        model, *others = self._line
+        body: dict[str, Any] = {
+            "model": model,
             "messages": messages,
             "max_tokens": max_tokens,
             "stream": False,
-            "temperature": 0.2,
             "provider": provider,
             "response_format": {
                 "type": "json_schema",
                 "json_schema": {
                     "name": schema.__name__,
                     "strict": True,
-                    "schema": _strict_schema(schema.model_json_schema()),
+                    "schema": strict_schema(schema.model_json_schema()),
                 },
             },
         }
+        if others:
+            body["models"] = others
+        # Several current models do not accept a temperature. Sending one with
+        # require_parameters would silently exclude them, so it is opt-in.
+        if self._temperature is not None:
+            body["temperature"] = self._temperature
+        if self._reasoning_effort is not None:
+            body["reasoning"] = {"effort": self._reasoning_effort, "exclude": True}
+        elif self._reasoning_max_tokens is not None:
+            body["reasoning"] = {"max_tokens": self._reasoning_max_tokens, "exclude": True}
         started = time.monotonic()
         try:
             async with asyncio.timeout(self._timeout):
@@ -231,6 +288,10 @@ class OpenRouterGateway:
                     except (ValueError, UnicodeDecodeError) as exc:
                         raise ProviderError("provider_invalid_response", outcome_unknown=True) from exc
         except (TimeoutError, httpx.TimeoutException) as exc:
+            # OpenRouter switches models on an error, not on silence. Parallel
+            # calls may time out together, so only the leading model moves.
+            if others and self._line[0] == model:
+                self._line.append(self._line.pop(0))
             raise ProviderError("provider_timeout", retryable=True, outcome_unknown=True) from exc
         except httpx.RequestError as exc:
             raise ProviderError(
@@ -240,7 +301,7 @@ class OpenRouterGateway:
             raise ProviderError("provider_invalid_response", outcome_unknown=True)
         usage, cost = _usage(payload)
         metadata = ResponseMetadata(
-            requested_model=self.model, resolved_model=_identity(payload.get("model")),
+            requested_model=model, resolved_model=_identity(payload.get("model")),
             provider=_identity(payload.get("provider"), label=True),
             request_id=_identity(payload.get("id")), usage=usage, cost_usd=cost,
         )
@@ -261,7 +322,7 @@ class OpenRouterGateway:
             content = message["content"]
             if not isinstance(content, str) or not content.strip():
                 raise ValueError("Empty content")
-            data = schema.model_validate_json(content)
+            data = schema.model_validate_json(json_object(content))
             resolved_model = metadata.resolved_model
             if resolved_model is None:
                 raise ValueError("Missing resolved model identity")
@@ -277,6 +338,9 @@ class OpenRouterGateway:
                 "json" if "json_invalid" in types else
                 "semantics" if "value_error" in types else "schema"
             )
+            # The repair request should not go back to the model that just failed.
+            if len(self._line) > 1 and self._line[0] == model:
+                self._line.append(self._line.pop(0))
             raise ProviderError(
                 "provider_schema_invalid", outcome_unknown=True, response=metadata,
                 validation_kind=kind, schema_name=schema_name,
@@ -288,7 +352,7 @@ class OpenRouterGateway:
             ) from None
         return ModelResult(
             data=data,
-            requested_model=self.model,
+            requested_model=model,
             resolved_model=resolved_model,
             request_id=metadata.request_id,
             provider=metadata.provider,

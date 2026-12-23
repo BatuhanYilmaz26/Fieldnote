@@ -1,7 +1,7 @@
 from datetime import UTC, datetime, timedelta
 
 from fieldnote.domain import CreateRunRequest
-from fieldnote.services.technical import source_metadata, technical_issues
+from fieldnote.services.technical import source_metadata, technical_issues, unsourced_figures
 
 
 def codes(raw, **changes):
@@ -35,3 +35,19 @@ def test_selected_source_failure_is_visible_and_legacy_profile_unchanged():
     assert "selected_source_unavailable" in codes("An explanation.", reference_urls=["https://example.org/source"])
     legacy = CreateRunRequest(topic="An explanation")
     assert technical_issues("I deployed this.\n```python\npass\n```", legacy, {}) == []
+
+
+def test_figures_missing_from_sources_and_notes_are_named():
+    request = CreateRunRequest(topic="Model cost", author_notes="We pay $40 a day.")
+    sources = {"e": {"text": "It averages 277,000 output tokens per task at $1.20 per million, 3.4x more. K3.2 scores 43% on v5.1."}}
+    fine = "It uses 277K tokens [@src_99], 3.4 times more, at $1.2 per million, about 278,000. We pay $40. Try 3 prompts in 2026 with K9.9 and `n=512`."
+    assert unsourced_figures(fine, request, sources) is None
+    finding = unsourced_figures("A task costs $332, or 59% less for 5 million users.", request, sources)
+    assert finding.code == "figure_not_in_sources" and "$332, 59%, 5 million" in finding.explanation
+
+
+def test_the_unexecuted_label_may_be_the_first_comment_of_the_code() -> None:
+    labelled = "Text.\n\n```python\n# Illustrative, not executed.\ncost = 1\n```\n"
+    assert "code_execution_unverified" not in codes(labelled)
+    late = "```python\ncost = 1\n```\n\nIllustrative, not executed.\n"
+    assert "code_execution_unverified" in codes(late)

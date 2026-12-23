@@ -46,6 +46,10 @@ export function createPublishingController({ api, state, showError, announce, re
     const data = value.data;
     state.publicationDirty = false;
     $("publication-drafts").hidden = false;
+    const channels = (data.destinations || ["medium", "linkedin", "x"]).filter((name) => ["medium", "linkedin", "x"].includes(name));
+    for (const name of ["medium", "linkedin", "x"]) $("channel-" + name + "-button").hidden = !channels.includes(name);
+    const open = ["medium", "linkedin", "x"].find((name) => !$("channel-" + name).hidden);
+    if (!channels.includes(open)) selectChannel(channels[0]);
     $("linkedin-draft").value = data.linkedin_text;
     $("x-drafts").value = data.x_posts.join("\n---\n");
     renderMarkdown($("medium-preview"), data.medium_markdown);
@@ -95,7 +99,7 @@ export function createPublishingController({ api, state, showError, announce, re
     identity = expected; current = null; state.publicationDirty = false;
     const ownTicket = ++ticket;
     $("publication-drafts").hidden = true;
-    $("publication-status").textContent = "Prepare platform drafts from this saved article. No model requests are needed.";
+    $("publication-status").textContent = "Prepare your posts from this saved revision. No model requests are needed.";
     $("publication-canonical").value = ""; $("publication-disclosure").value = "";
     $("search-title").value = state.article.discovery?.title || "";
     $("search-description").value = state.article.discovery?.description_suggestion || "";

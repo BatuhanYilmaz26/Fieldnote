@@ -81,6 +81,7 @@ class CreateRunRequest(DomainModel):
     audience: ShortText = "General readers"
     tone: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=120)] = "clear"
     language: ArticleLanguage = "en"
+    format: Literal["article", "social"] = "article"
     target_words: Annotated[int, Field(strict=True, ge=200, le=3000)] = 1200
     research_mode: ResearchMode = "required"
     instructions: Annotated[str, StringConstraints(strict=True, max_length=4000)] = ""
@@ -95,6 +96,12 @@ class CreateRunRequest(DomainModel):
     def unique_destinations(cls, values: tuple[str, ...]) -> tuple[str, ...]:
         return tuple(dict.fromkeys(values))
 
+    @model_validator(mode="after")
+    def social_needs_a_platform(self) -> CreateRunRequest:
+        if self.format == "social" and not {"linkedin", "x"} & set(self.destinations):
+            raise ValueError("Choose LinkedIn or X for social posts")
+        return self
+
     @field_validator("reference_urls")
     @classmethod
     def public_references(cls, urls: tuple[str, ...]) -> tuple[str, ...]:
@@ -108,7 +115,7 @@ class CreateRunRequest(DomainModel):
     def persistence_payload(self) -> dict[str, Any]:
         """Preserve pre-profile request hashes for unchanged legacy briefs."""
         data = self.model_dump(mode="json")
-        for name, default in (("editorial_profile", "standard"), ("angle", ""),
+        for name, default in (("format", "article"), ("editorial_profile", "standard"), ("angle", ""),
                               ("author_notes", ""), ("reference_urls", []),
                               ("destinations", ["medium", "linkedin", "x"])):
             if data[name] == default:

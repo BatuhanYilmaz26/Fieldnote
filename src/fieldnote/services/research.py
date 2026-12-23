@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 from urllib.parse import urlsplit
@@ -157,35 +157,96 @@ def pack_evidence(
     return chosen
 
 
-def relevant_evidence_ids(
-    goal: str, excerpts: dict[str, dict[str, Any]], *, limit: int = 3
-) -> tuple[str, ...]:
-    return tuple(pack_evidence(excerpts, goal, max_tokens=4000, limit=limit))
+def preferred_evidence(
+    excerpts: dict[str, dict[str, Any]], sources: dict[str, dict[str, Any]], urls: Iterable[str],
+) -> dict[str, dict[str, Any]]:
+    """Excerpts from the pages the author listed in the brief."""
+    wanted = {canonicalize_url(url) for url in urls}
+
+    def listed(excerpt: dict[str, Any]) -> bool:
+        source = sources.get(str(excerpt.get("source_id")), {})
+        return any(canonicalize_url(source[name]) in wanted for name in ("url", "original_url", "final_url") if source.get(name))
+
+    return {key: excerpt for key, excerpt in excerpts.items() if wanted and listed(excerpt)}
+
+
+def pack_preferred(
+    excerpts: dict[str, dict[str, Any]], preferred: dict[str, dict[str, Any]], goal: str, *, max_tokens: int, limit: int,
+) -> dict[str, dict[str, Any]]:
+    """Fill a bounded evidence pack with preferred excerpts first, each text once."""
+    seen = {str(excerpt.get("text", "")) for excerpt in preferred.values()}
+    others: dict[str, dict[str, Any]] = {}
+    for key, excerpt in excerpts.items():
+        text = str(excerpt.get("text", ""))
+        if key not in preferred and text not in seen:
+            others[key] = excerpt
+            seen.add(text)
+    packed = pack_evidence(preferred, goal, max_tokens=max_tokens, limit=limit)
+    room = max_tokens - sum(math.ceil(len(str(item.get("text", "")).encode("utf-8")) / 4) for item in packed.values())
+    if room > 0 and len(packed) < limit:
+        packed |= pack_evidence(others, goal, max_tokens=room, limit=limit - len(packed))
+    return packed
+
+
+def evidence_for_posts(
+    excerpts: dict[str, dict[str, Any]], sources: dict[str, dict[str, Any]],
+    *, preferred: Iterable[str], goal: str, max_tokens: int = 5000, limit: int = 5,
+) -> dict[str, dict[str, Any]]:
+    """Bounded evidence for short posts: the author's sources first."""
+    chosen = preferred_evidence(excerpts, sources, preferred)
+    # One page longer than the budget is still better than no evidence. The
+    # dispatch step shortens what the model sees.
+    return pack_preferred(excerpts, chosen, goal, max_tokens=max_tokens, limit=limit) or dict(
+        list((chosen or excerpts).items())[:1])
+
+
+def _numeric_sentences(text: str) -> list[tuple[frozenset[str], frozenset[str]]]:
+    found = []
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
+        # Page furniture such as "## Papers mentioned in this article 3" is no claim.
+        if sentence.lstrip().startswith("#"):
+            continue
+        numbers = frozenset(_NUMBER.findall(sentence))
+        words = frozenset(token for token in _tokens(sentence) if not any(char.isdigit() for char in token))
+        if numbers and 4 <= len(words) <= 60:
+            found.append((words, numbers))
+        if len(found) >= 200:
+            break
+    return found
 
 
 def flag_conflicts(excerpts: dict[str, dict[str, Any]]) -> None:
     """Add a conservative possible-conflict flag when numbers disagree.
 
-    This is a review prompt, not an entailment or truth judgement. It only
-    compares excerpts that already share several content tokens.
+    This is a review prompt, not an entailment or truth judgement. Two pages on
+    one subject always contain different numbers, so only near-identical
+    sentences that share none of their numbers count as a disagreement. A
+    sentence that both pages carry with the same numbers is agreement. Only the
+    numbers of the disagreeing sentences are disputed, not the whole page.
     """
-    values = list(excerpts.items())
-    for left_index, (left_id, left) in enumerate(values):
-        left_tokens = _tokens(str(left.get("text", "")))
-        left_numbers = set(_NUMBER.findall(str(left.get("text", ""))))
-        if not left_numbers:
-            continue
-        for right_id, right in values[left_index + 1 :]:
-            shared = left_tokens & _tokens(str(right.get("text", "")))
-            if len(shared) < 4:
+    values = [(key, value, _numeric_sentences(str(value.get("text", "")))) for key, value in excerpts.items()]
+    for left_index, (_, left, left_sentences) in enumerate(values):
+        for _, right, right_sentences in values[left_index + 1 :]:
+            if left.get("source_id") == right.get("source_id"):
                 continue
-            right_numbers = set(_NUMBER.findall(str(right.get("text", ""))))
-            if right_numbers and left_numbers != right_numbers:
-                for _excerpt_id, excerpt in ((left_id, left), (right_id, right)):
+            shared = set(left_sentences) & set(right_sentences)
+            disputed: set[str] = set()
+            for left_words, left_numbers in left_sentences:
+                for right_words, right_numbers in right_sentences:
+                    if (
+                        left_numbers.isdisjoint(right_numbers)
+                        and len(left_words & right_words) >= 0.6 * len(left_words | right_words)
+                        and (left_words, left_numbers) not in shared
+                        and (right_words, right_numbers) not in shared
+                    ):
+                        disputed |= left_numbers | right_numbers
+            if disputed:
+                for excerpt in (left, right):
                     flags = list(excerpt.get("flags", []))
                     if "possible_numeric_conflict" not in flags:
                         flags.append("possible_numeric_conflict")
                     excerpt["flags"] = flags
+                    excerpt["disputed_numbers"] = sorted(disputed | set(excerpt.get("disputed_numbers", [])))
 
 
 class ResearchCoordinator:

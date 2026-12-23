@@ -9,7 +9,7 @@ from __future__ import annotations
 import ipaddress
 import re
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
@@ -36,10 +36,20 @@ class Settings(BaseSettings):
     allowed_origins: tuple[str, ...] = ()
     allowed_hosts: tuple[str, ...] = ("127.0.0.1", "localhost", "::1", "testserver")
 
-    model_provider: Literal["fixture", "openrouter"] = "fixture"
+    model_provider: Literal["fixture", "openrouter", "codex", "claude", "agent"] = "fixture"
+    # codex and claude use the author's own subscription through its own program;
+    # agent hands each step to a coding agent. See providers/subscription.py.
+    writer_model: Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,79}$")] | None = None
+    writer_effort: Literal["low", "medium", "high"] = "medium"
+    writer_program: str | None = None
+    writer_handoff_folder: str = ".local/handoff"
     research_provider: Literal["fixture", "treg", "tavily", "tinyfish"] = "fixture"
     enable_external_calls: bool = False
-    topic_discovery: Literal["fixture", "public_feeds"] = "fixture"
+    # One switch for ordinary use: OpenRouter, TinyFish and the news radar.
+    # Turning it on confirms that the keys belong to accounts you may use.
+    live_mode: bool = False
+    news_radar: Literal["off", "fixture", "live"] = "fixture"
+    radar_daily_searches: Annotated[int, Field(ge=0, le=400)] = 240
     openrouter_qualified: bool = False
     treg_qualified: bool = False
     tinyfish_free_qualified: bool = False
@@ -48,25 +58,29 @@ class Settings(BaseSettings):
     tavily_qualified: bool = False
     openrouter_api_key: SecretStr | None = Field(default=None, repr=False)
     openrouter_model: str = "openrouter/free"
-    openrouter_base_url: Literal["https://openrouter.ai/api/v1"] = "https://openrouter.ai/api/v1"
     model_policy: Literal["free_only", "budgeted"] = "free_only"
     model_allowlist: tuple[str, ...] = ("openrouter/free",)
     openrouter_provider_allowlist: tuple[str, ...] = ()
     provider_data_collection: Literal["deny", "allow"] = "deny"
     provider_require_parameters: bool = True
+    openrouter_fallback_models: Annotated[tuple[str, ...], Field(max_length=3)] = ()
+    # Hidden reasoning uses up the same output and time limits as the draft, so
+    # live mode caps it. Some models ignore a low effort, others ignore the token
+    # cap; an effort replaces the cap. Leave both empty for a model without either.
+    openrouter_reasoning_effort: Literal["none", "minimal", "low", "medium", "high"] | None = None
+    openrouter_reasoning_max_tokens: Annotated[int, Field(ge=1024, le=6000)] | None = None
+    openrouter_temperature: Annotated[float, Field(ge=0, le=2)] | None = None
     treg_token: SecretStr | None = Field(default=None, repr=False)
     treg_org: str | None = None
-    treg_base_url: Literal["https://treg.to"] = "https://treg.to"
     treg_routing_policy: Literal["free_only", "budgeted"] = "free_only"
-    treg_max_cost: str | None = None
     tavily_api_key: SecretStr | None = Field(default=None, repr=False)
 
-    max_run_seconds: Annotated[int, Field(ge=1, le=3600)] = 600
+    max_run_seconds: Annotated[int, Field(ge=1, le=3600)] = 1800
     max_model_calls: Annotated[int, Field(ge=1, le=128)] = 32
     max_review_rounds: Annotated[int, Field(ge=0, le=2)] = 2
     model_max_concurrency: Annotated[int, Field(ge=1, le=16)] = 3
-    provider_rpm: Annotated[int, Field(ge=1)] = 1
-    provider_tpm: Annotated[int, Field(ge=1)] = 16_000
+    provider_rpm: Annotated[int, Field(ge=1)] = 15
+    provider_tpm: Annotated[int, Field(ge=1)] = 400_000
     user_daily_calls: Annotated[int, Field(ge=1, le=10_000)] = 100
     provider_circuit_failures: Annotated[int, Field(ge=1, le=20)] = 3
     provider_circuit_seconds: Annotated[int, Field(ge=1, le=600)] = 30
@@ -88,14 +102,12 @@ class Settings(BaseSettings):
     job_lease_seconds: Annotated[int, Field(ge=3, le=600)] = 90
     job_heartbeat_seconds: Annotated[int, Field(ge=1, le=120)] = 20
     max_job_attempts: Annotated[int, Field(ge=1, le=10)] = 3
-    worker_poll_seconds: Annotated[float, Field(gt=0, le=60)] = 1.0
     worker_stale_seconds: Annotated[int, Field(ge=5, le=600)] = 60
     database_pool_min_size: Annotated[int, Field(ge=0, le=20)] = 1
     database_pool_max_size: Annotated[int, Field(ge=1, le=50)] = 5
     database_pool_timeout: Annotated[float, Field(gt=0, le=60)] = 5.0
-    connect_timeout_seconds: Annotated[float, Field(gt=0, le=30)] = 5.0
     research_timeout_seconds: Annotated[float, Field(gt=0, le=90)] = 30.0
-    model_timeout_seconds: Annotated[float, Field(gt=0, le=180)] = 90.0
+    model_timeout_seconds: Annotated[float, Field(gt=0, le=1800)] = 100.0
     event_retention_days: Annotated[int, Field(ge=1, le=365)] = 7
     run_retention_days: Annotated[int, Field(ge=1, le=365)] = 30
     source_retention_days: Annotated[int, Field(ge=1, le=365)] = 7
@@ -113,7 +125,7 @@ class Settings(BaseSettings):
     metrics_token: SecretStr | None = Field(default=None, repr=False)
     log_format: Literal["json", "text"] = "text"
 
-    model_max_input_tokens: Annotated[int, Field(ge=1024, le=128_000)] = 6_000
+    model_max_input_tokens: Annotated[int, Field(ge=1024, le=128_000)] = 24_000
     model_max_output_tokens: Annotated[int, Field(ge=256, le=8192)] = 8192
     openrouter_input_price_per_million: Annotated[
         Decimal, Field(ge=0, max_digits=12, decimal_places=6)
@@ -170,10 +182,46 @@ class Settings(BaseSettings):
             raise ValueError("ALLOWED_HOSTS requires explicit host names")
         return hosts
 
+    @model_validator(mode="before")
+    @classmethod
+    def everyday_profile(cls, values: Any) -> Any:
+        if not isinstance(values, dict):
+            return values
+        # Compose reads these from the same .env file; the application does not.
+        values = {key: value for key, value in values.items()
+                  if key.casefold() not in {"postgres_user", "postgres_password", "postgres_db", "database_port"}}
+        if str(values.get("live_mode", "")).strip().casefold() in {"1", "true", "yes", "on"}:
+            for key, value in {
+                "model_provider": "openrouter", "openrouter_qualified": True, "enable_external_calls": True,
+                "research_provider": "tinyfish", "tinyfish_free_qualified": True, "news_radar": "live",
+                "openrouter_reasoning_max_tokens": 1500,
+            }.items():
+                values.setdefault(key, value)
+        # A subscription answers more slowly and an agent works at its own pace.
+        for provider, wait in (("codex", 300), ("claude", 300), ("agent", 1500)):
+            if values.get("model_provider") == provider:
+                values.setdefault("model_timeout_seconds", wait)
+                values.setdefault("max_run_seconds", 3600)
+        for name in ("openrouter_reasoning_effort", "openrouter_reasoning_max_tokens", "writer_model", "writer_program"):
+            if values.get(name) == "":
+                values[name] = None
+        # A selected model is an allowed model unless a list says otherwise.
+        if "model_allowlist" not in values:
+            fallbacks = values.get("openrouter_fallback_models") or ()
+            if isinstance(fallbacks, (list, tuple)):
+                values["model_allowlist"] = tuple(dict.fromkeys([values.get("openrouter_model") or "openrouter/free", *fallbacks]))
+        return values
+
+    @property
+    def radar_search_enabled(self) -> bool:
+        """News, X and LinkedIn search needs the free TinyFish account."""
+        return (self.news_radar == "live" and self.tinyfish_free_qualified and self.tinyfish_api_key is not None
+                and bool(self.tinyfish_api_key.get_secret_value().strip()))
+
     @model_validator(mode="after")
     def valid_profile(self) -> Settings:
-        if self.topic_discovery == "public_feeds" and not self.enable_external_calls:
-            raise ValueError("Public topic feeds require ENABLE_EXTERNAL_CALLS=true")
+        if self.news_radar == "live" and not self.enable_external_calls:
+            raise ValueError("NEWS_RADAR=live requires ENABLE_EXTERNAL_CALLS=true")
         hosted = self.app_env in {"staging", "production"}
         if self.job_heartbeat_seconds * 2 >= self.job_lease_seconds:
             raise ValueError("JOB_HEARTBEAT_SECONDS must be less than half JOB_LEASE_SECONDS")
@@ -221,6 +269,13 @@ class Settings(BaseSettings):
         ):
             raise ValueError("Fixture providers require explicit development/test mode")
 
+        if self.model_provider in {"codex", "claude", "agent"}:
+            if hosted or self.auth_mode != "local":
+                raise ValueError("A personal subscription may only write for its owner: use it with local authentication")
+            if not self.enable_external_calls:
+                raise ValueError("A subscription writer requires ENABLE_EXTERNAL_CALLS=true or LIVE_MODE=true")
+        if self.model_provider == "openrouter" and self.model_timeout_seconds > 180:
+            raise ValueError("MODEL_TIMEOUT_SECONDS cannot exceed 180 with OpenRouter")
         if self.model_provider == "openrouter":
             if not self.enable_external_calls or not self.openrouter_qualified or self.openrouter_api_key is None:
                 raise ValueError("OpenRouter requires ENABLE_EXTERNAL_CALLS, qualification and OPENROUTER_API_KEY")
@@ -230,6 +285,10 @@ class Settings(BaseSettings):
             raise ValueError("OPENROUTER_MODEL must occur in MODEL_ALLOWLIST")
         if self.model_policy == "free_only" and self.openrouter_model != "openrouter/free" and not self.openrouter_model.endswith(":free"):
             raise ValueError("Free-only policy forbids paid model IDs")
+        if self.model_policy == "free_only" and any(not item.endswith(":free") for item in self.openrouter_fallback_models):
+            raise ValueError("Free-only policy forbids paid fallback model IDs")
+        if self.model_policy == "budgeted" and any(item not in self.model_allowlist for item in self.openrouter_fallback_models):
+            raise ValueError("OPENROUTER_FALLBACK_MODELS must occur in MODEL_ALLOWLIST")
         if self.model_policy == "free_only" and (
             self.openrouter_input_price_per_million != 0
             or self.openrouter_output_price_per_million != 0
@@ -276,8 +335,11 @@ class Settings(BaseSettings):
             "auth_mode": self.auth_mode,
             "database_configured": self.database_url is not None,
             "model_provider": self.model_provider,
+            "writer_model": self.writer_model,
             "openrouter_model": self.openrouter_model if self.model_provider == "openrouter" else None,
             "research_provider": self.research_provider,
+            "news_radar": self.news_radar,
+            "radar_search_enabled": self.radar_search_enabled,
             "model_policy": self.model_policy,
             "external_calls_enabled": self.enable_external_calls,
             "max_run_seconds": self.max_run_seconds,

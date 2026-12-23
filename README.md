@@ -1,20 +1,54 @@
 # Fieldnote
 
-Fieldnote is an application for researching, drafting and reviewing technical
-articles. It uses **LangGraph** to orchestrate LLM workflows, **FastAPI** for the
-application API, and **PostgreSQL** for checkpoints, research records and versioned
-articles.
+Fieldnote is a personal writing desk for people who publish about AI. It watches
+about 40 sources for new releases and research, helps you turn a story into
+LinkedIn posts, X posts or a longer article in your own voice, and checks the
+draft against its sources before you publish it yourself.
 
-The writing workspace combines editable Markdown with a source ledger, editorial
-assessments and revision history. A separate publication workspace prepares
-Medium, LinkedIn and X variants for manual posting, keeping research and review
-attached to the saved article revision.
+It uses **LangGraph** to orchestrate LLM workflows, **FastAPI** for the
+application API, and **PostgreSQL** for checkpoints, research records, news
+items and versioned drafts.
 
 [User guide](docs/user-guide.md) · [Setup](docs/setup-and-operations.md) · [Workflow](docs/workflow.md) · [CI](https://github.com/BatuhanYilmaz26/Fieldnote/actions/workflows/ci.yml)
 
 ![Fieldnote Writing Desk with an editable technical article, illustrative Python code and revision-specific review](assets/fieldnote-writing-desk.jpg)
 
 *Running local application with an edited synthetic fixture. The example and source data do not demonstrate live model quality.*
+
+## Write with a subscription you already have
+
+On Windows, Fieldnote can write through the Codex or Claude Code program you
+already use, on your ChatGPT or Claude plan, without an API key for a model.
+
+```powershell
+.\fieldnote start
+```
+
+```powershell
+.\fieldnote posts --count 3
+```
+
+The first command starts everything and opens the workspace. The second picks
+the day's top AI stories and writes posts about them. **Ready to post** then shows
+each finished post with a copy button and the steps for that platform. See
+[everyday use on Windows](docs/setup-and-operations.md#everyday-use-on-windows).
+
+## Try it with Docker
+
+You need Docker with Compose 2.24 or newer.
+
+```powershell
+Copy-Item .env.example .env
+# Set POSTGRES_PASSWORD in .env to any long random value, then:
+docker compose up -d --build
+```
+
+Open `http://127.0.0.1:8000`. This first start is a synthetic demonstration. For
+real news and real drafts, add an [OpenRouter](https://openrouter.ai/) key and a
+free [TinyFish](https://www.tinyfish.ai/) key to `.env`, choose a model there, set
+`LIVE_MODE=true` and run the last command again. The
+[setup guide](docs/setup-and-operations.md#real-news-and-real-drafts) explains
+the model choice, which decides cost, quality and privacy.
 
 ## Architecture
 
@@ -44,7 +78,11 @@ the exact revision it reviewed.
 ## Capabilities
 
 - **Writing Desk:** a focused light/dark workspace with readable typography, inline field validation, keyboard-accessible mobile navigation and an article-first reading view.
-- **Research and source inspection:** discover topics from publisher and research feeds, supply primary references, and inspect the saved excerpt behind a claim. Direct TinyFish Search and Fetch is available for accounts with a verified free allowance.
+- **News radar:** the worker checks publisher feeds, GitHub releases, Hacker News, Hugging Face and TinyFish searches of news, X and LinkedIn all day. It merges reports of the same event, ranks them with visible reasons, and starts a post or article from any story.
+- **Your voice:** a saved profile with your opinions, writing samples and banned phrases is used in every draft. A local check points out wording that reads as AI-written and sends those parts back for one rewrite.
+- **Ready to post:** every finished post with a copy button, a good time to post, and steps for LinkedIn, X or Medium that link to the data behind them. You publish it yourself.
+- **Native posts:** LinkedIn and X posts are written for each feed, not cut out of an article.
+- **Research and source inspection:** supply primary references, and inspect the saved excerpt behind a claim. Direct TinyFish Search and Fetch is available for accounts with a verified free allowance.
 - **Multilingual drafting:** generate articles in English, Turkish, Spanish, Portuguese or German with a configurable audience, tone and target length.
 - **Editorial workflow:** compare headline suggestions, edit Markdown, inspect claim-support findings and request assessments of saved revisions.
 - **Publication preparation:** switch between Medium, LinkedIn and X views; edit independent social drafts; copy a separate title and formatted or plain-text body; copy ordered X posts with saved weighted counts; export revision-bound bundles.
@@ -72,7 +110,7 @@ the exact revision it reviewed.
 | Workflow and validation | Python 3.13, LangGraph, Pydantic |
 | API and progress | FastAPI, Uvicorn, asyncio, Server-Sent Events |
 | Persistence | PostgreSQL, Psycopg, LangGraph PostgreSQL checkpointer |
-| Providers | OpenRouter for writing, Treg or direct TinyFish for research, HTTPX for provider requests |
+| Providers | Codex, Claude Code, a coding agent or OpenRouter for writing, Treg or direct TinyFish for research, HTTPX for provider requests |
 | Frontend | JavaScript modules, semantic HTML, themed CSS, locally served Manrope and safe Markdown rendering |
 | Development and operations | pytest, Ruff, Mypy, Docker Compose, GitHub Actions |
 
@@ -82,7 +120,7 @@ The versioned evaluation corpus covers workflow contracts, citation identity,
 research-policy enforcement, word budgets and adversarial inputs. Deterministic
 fixtures make these checks reproducible without consuming model quota.
 
-Unit and integration tests exercise the API, worker, PostgreSQL persistence,
+Unit and integration tests exercise the news radar, API, worker, PostgreSQL persistence,
 cancellation, replayable progress, revision history and budget accounting. GitHub
 Actions runs the fixture smoke test, corpus regression checks, automated tests,
 type checking and linting.
@@ -95,8 +133,8 @@ do not establish factual accuracy.
 
 Fieldnote runs as a browser workspace, API, worker and PostgreSQL database. The
 default fixture profile supports local exploration without provider credentials
-or external requests. Live model and research adapters require explicit
-configuration and remain subject to provider availability.
+or external requests. `LIVE_MODE=true` turns on the live model, research and news
+sources, which remain subject to provider availability.
 
 Articles and platform variants are exported for manual publication. Review the
 claims, source dates, technical examples and AI-assistance disclosure before

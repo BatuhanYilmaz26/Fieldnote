@@ -2,6 +2,24 @@
 
 Fieldnote uses a fixed LangGraph workflow. It decides whether research is required, gathers bounded evidence, validates a plan, writes sections concurrently, assembles the article, checks citations, reviews the result, and rewrites affected sections within a fixed limit.
 
+## Two formats
+
+`format="article"` follows the full path. After the review, one more call writes
+LinkedIn and X posts from the finished article. If that call fails, the article is
+kept and its posts are extracted locally.
+
+`format="social"` skips the plan and sections. One call writes all posts as a
+single document with a section for each platform. Length limits, wording, sources
+and claims are checked, then the reviewer reads it, and problems lead to a rewrite
+of the whole document within the same limit of review rounds.
+
+If only the review model fails, the draft is delivered as `needs_review` with a
+`review_unavailable` finding. Permanent refusals and billing problems still stop
+the run.
+
+Both use the saved voice profile. Wording findings (`ai_phrasing`) are warnings:
+they can trigger a rewrite, but never block a draft.
+
 ## Development output
 
 The built-in fixture workflow uses deterministic synthetic responses and a small synthetic evidence page. It needs no model or search credentials and makes no network requests. Its article starts with a synthetic-development notice and ends in `needs_review`, even if internal formatting checks pass. This exercises the application journey; it does not assess a real model's writing quality or establish factual support.
@@ -36,11 +54,11 @@ review with an already authorized dispatch is not automatically sent again.
 
 ## Section ordering and revision limits
 
-Plans contain two to eight tasks with unique IDs, contiguous order and word budgets summing to the requested target. Workers may finish in any order. Assembly waits for the real LangGraph fan-out barrier and then selects one latest accepted revision for every expected task, sorting by plan order.
+The model proposes two to eight sections with titles, goals and rough lengths. The application assigns IDs and order and scales the lengths to the requested target. Workers may finish in any order. Assembly waits for the real LangGraph fan-out barrier and then selects one latest accepted revision for every expected task, sorting by plan order.
 
 Results use identities such as `section_1:0` and `section_1:1`. Repeating an identical value is idempotent; different contents under one committed identity raise a conflict. Review issues can name particular tasks, so a correction does not regenerate unaffected sections. Every correction batch consumes one round. Remaining issues at the limit produce `needs_review` instead of an unbounded loop.
 
-Citation validation checks source identity and allowed markup. It does not prove that an excerpt supports a factual statement. Evaluate real articles against their sources before publishing. The current deterministic word-budget check flags an assembled article outside 80–120% of its target for review; a successfully parsed model response alone does not bypass it.
+Citation validation checks source identity and allowed markup. It does not prove that an excerpt supports a factual statement. Evaluate real articles against their sources before publishing. The current deterministic word-budget check warns when an assembled article is outside 75–130% of its target, and blocks acceptance outside 50–175%; a successfully parsed model response alone does not bypass it.
 
 ## Integration contract
 
@@ -100,4 +118,4 @@ The documented patterns follow the official [LangGraph Graph API](https://docs.l
 
 The concise technical profile carries your angle, observations and chosen source URLs through planning, writing and saved-revision assessment. Model inputs include publication, update and retrieval dates separately, plus conservative source-type labels. A publisher's claim is not an independent benchmark, and a preprint label does not establish peer review.
 
-Current-development language without recent publication dates, missing selected sources, unlabeled code examples and certain first-person experiment/deployment claims absent from your observations produce blocking editorial findings. Mark illustrative code as unexecuted; supply your actual environment and results when describing an experiment. Retrieved examples are never executed automatically. These checks are review aids, not a complete semantic fact checker. Read the primary evidence and qualify unsupported claims before publishing.
+Current-development language without at least one recently dated source, missing selected sources, unlabeled code examples and certain first-person experiment/deployment claims absent from your observations produce blocking editorial findings. Mark illustrative code as unexecuted; supply your actual environment and results when describing an experiment. Retrieved examples are never executed automatically. These checks are review aids, not a complete semantic fact checker. Read the primary evidence and qualify unsupported claims before publishing.
